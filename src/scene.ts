@@ -1,0 +1,648 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { floorSlots, wallSlots, link, slotsFor, type Lab, type Trace } from './lab.ts';
+
+const models = import.meta.glob<string>('../docs/SIJA-NetLab-3D-Models/models/{floor-module,wall-module,lab-table,wall-rack,pc-tower,monitor,keyboard,mouse,switch-8p,player-technician}.glb', {
+  eager: true, query: '?url', import: 'default',
+});
+const modelPath = (name: string) => models[`../docs/SIJA-NetLab-3D-Models/models/${name}.glb`];
+
+export type CameraMode = 1 | 2 | 3;
+export type SceneView = {
+  update(lab: Lab, selection: string, pending: string, rotation: number, cable?: boolean): void;
+  reset(): void;
+  restart(): void;
+  mode(mode: CameraMode): void;
+  pause(): void;
+  focus(id: string): void;
+  pulse(trace?: Trace): void;
+};
+
+export async function createScene(
+  host: HTMLElement,
+  actions: {
+    select(id: string): void; place(slot: string): void; port(device: string, port: string): void;
+    remove(id: string, cable: boolean): void; scroll(step: number): void; rotate(): void;
+    camera(mode: CameraMode): void; message(text: string): void;
+  },
+): Promise<SceneView> {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.03, 60);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.35;
+  renderer.domElement.setAttribute('aria-label', 'Ruang praktik 3D');
+  host.prepend(renderer.domElement);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  const cutawayWalls: { wall: THREE.Object3D; axis: 'x' | 'z' }[] = [];
+  controls.minDistance = 0.25;
+  controls.maxDistance = 22;
+  controls.maxPolarAngle = Math.PI * 0.49;
+  controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: null };
+
+  function render() {
+    for (const { wall, axis } of cutawayWalls) wall.visible = cameraMode !== 3 || camera.position[axis] >= -3;
+    renderer.render(scene, camera);
+    positionLabels();
+  }
+
+  const labelLayer = document.createElement('div');
+  labelLayer.className = 'scene-labels';
+  host.append(labelLayer);
+  const labels = new Map<HTMLElement, THREE.Vector3>();
+  const positionLabels = () => {
+    if (labelLayer.hidden) return;
+    for (const [element, point] of labels) {
+      const clip = point.clone().project(camera);
+      element.hidden = Math.abs(clip.x) > 1 || Math.abs(clip.y) > 1 || Math.abs(clip.z) > 1;
+      element.style.left = `${(clip.x + 1) * 50}%`;
+      element.style.top = `${(1 - clip.y) * 50}%`;
+    }
+  };
+
+  function reset() {
+    const wide = camera.aspect > 1.1;
+    camera.position.set(wide ? 6.45 : 9, wide ? 6.45 : 9, wide ? 7.65 : 11.4);
+    controls.target.set(0, 0.35, -0.3);
+    controls.update();
+    render();
+  }
+
+  const size = () => {
+    camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
+    camera.updateProjectionMatrix();
+    renderer.setSize(host.clientWidth, host.clientHeight);
+    render();
+  };
+
+  const staticRoom = new THREE.Group();
+  const furniture = new THREE.Group();
+  scene.add(staticRoom, furniture, new THREE.HemisphereLight(0xd8efff, 0x526d95, 2.2));
+  const key = new THREE.DirectionalLight(0xfff3df, 2.7);
+  key.position.set(4, 8, 6);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0x9acfff, 1.4);
+  fill.position.set(-5, 4, -5);
+  scene.add(fill);
+
+  const loader = new GLTFLoader();
+  const names = ['floor-module', 'wall-module', 'lab-table', 'wall-rack', 'pc-tower', 'monitor', 'keyboard', 'mouse', 'switch-8p', 'player-technician'];
+  const library = new Map(await Promise.all(names.map(async name => [name, await loader.loadAsync(modelPath(name))] as const)));
+  const clone = (name: string) => library.get(name)!.scene.clone(true);
+
+  for (const x of [-1.5, 1.5]) {
+    for (const z of [-1.5, 1.5]) {
+      const floor = clone('floor-module');
+      floor.position.set(x, 0, z);
+      staticRoom.add(floor);
+    }
+    const back = clone('wall-module');
+    back.position.set(x, 0, -3);
+    const side = clone('wall-module');
+    side.position.set(-3, 0, x);
+    side.rotation.y = Math.PI / 2;
+    staticRoom.add(back, side);
+    cutawayWalls.push({ wall: back, axis: 'z' }, { wall: side, axis: 'x' });
+  }
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(6.12, 0.25, 6.12), new THREE.MeshStandardMaterial({ color: 0x425971 }));
+  base.position.y = -0.21;
+  staticRoom.add(base);
+
+  const objects = new Map<string, THREE.Object3D>();
+  const wireCurves = new Map<string, THREE.Curve<THREE.Vector3>>();
+  const dynamicMeshes: THREE.Mesh[] = [];
+  const markerGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({ color: 0x69f0cf, transparent: true, opacity: 0.18, depthWrite: false }));
+  marker.visible = false;
+  scene.add(marker);
+  const ghostMaterial = new THREE.MeshBasicMaterial({ color: 0x75e1c2, transparent: true, opacity: 0.28, depthWrite: false });
+  let ghost: THREE.Object3D | undefined;
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffe2a2 }));
+  dot.visible = false;
+  scene.add(dot);
+  let currentSlot = '';
+  let targets = new Map<string, { point: THREE.Vector3; dimensions: THREE.Vector3 }>();
+  let pulseId = 0;
+  let pointerDown = new THREE.Vector2();
+  const ray = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let selected = '';
+  let activeItem = '';
+  let cableTool = false;
+  let cables: Lab['cables'] = {};
+  let itemRotation = 0;
+  let colliders: THREE.Box3[] = [];
+  let cameraMode: CameraMode = 1;
+  const player = clone('player-technician');
+  scene.add(player);
+  const mixer = new THREE.AnimationMixer(player);
+  const clips = new Map(library.get('player-technician')!.animations.map(clip => [clip.name, mixer.clipAction(clip)]));
+  let playing = '';
+  const position = new THREE.Vector3(0, 0, 2.65);
+  let yaw = 0;
+  let pitch = -0.15;
+  const canvas = renderer.domElement;
+  const keys = new Set<string>();
+  const aim = new THREE.Vector2();
+  let locked = false;
+  let workUntil = 0;
+  let held: { target: Pick; started: number; start: THREE.Vector2 } | undefined;
+  type Pick = { item: string; port: string; cable: boolean; distance: number };
+  const hud = document.createElement('div');
+  hud.className = 'walk-hud';
+  hud.innerHTML = '<span class="crosshair" aria-hidden="true">+</span><span class="aim-text"></span><progress value="0" max="600" aria-label="Mencopot objek" hidden></progress>';
+  host.append(hud);
+  const aimText = hud.querySelector('span.aim-text')!;
+  const holdBar = hud.querySelector('progress')!;
+  const interior = new THREE.Group();
+  for (const z of [-1.5, 1.5]) {
+    const wall = clone('wall-module');
+    wall.position.set(3, 0, z);
+    wall.rotation.y = -Math.PI / 2;
+    interior.add(wall);
+  }
+  const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x3e6573 });
+  for (const [x, y, width, height] of [[-0.62, 1.08, 0.11, 2.16], [0.62, 1.08, 0.11, 2.16], [0, 2.16, 1.35, 0.12]]) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(width, height, 0.12), frameMaterial);
+    beam.position.set(x, y, 2.98);
+    interior.add(beam);
+  }
+  scene.add(interior);
+
+  function label(text: string, point: THREE.Vector3, callback: () => void, className = '') {
+    const button = document.createElement('button');
+    button.textContent = text;
+    button.className = `scene-tag ${className}`;
+    button.tabIndex = -1;
+    button.onclick = callback;
+    labelLayer.append(button);
+    labels.set(button, point);
+    button.oncontextmenu = event => {
+      event.preventDefault();
+      if (className === 'target') callback();
+    };
+    return button;
+  }
+
+  function origin(object: THREE.Object3D, name: string) {
+    return object.getObjectByName(name)?.getWorldPosition(new THREE.Vector3());
+  }
+
+  function focus(id: string) {
+    const object = objects.get(id);
+    if (!object) return;
+    const port = id === 'SW1' ? 'PORT_p4' : 'PORT_eth0';
+    const anchor = origin(object, port) ?? object.getWorldPosition(new THREE.Vector3());
+    const isDevice = Boolean(object.getObjectByName(port));
+    controls.target.copy(anchor);
+    if (isDevice) {
+      const direction = new THREE.Vector3(id === 'SW1' ? 0.04 : 0.22, 0.15, id === 'SW1' ? 0.66 : -0.67);
+      direction.applyQuaternion(object.getWorldQuaternion(new THREE.Quaternion()));
+      camera.position.copy(anchor).add(direction);
+    } else {
+      camera.position.copy(anchor).add(new THREE.Vector3(2.6, 2.1, 2.5));
+    }
+    controls.update();
+    render();
+  }
+
+  function update(lab: Lab, selection: string, pending: string, rotation: number, cable = false) {
+    selected = selection;
+    activeItem = pending;
+    cableTool = cable;
+    cables = lab.cables;
+    itemRotation = rotation;
+    if (ghost) scene.remove(ghost);
+    ghost = undefined;
+    if (pending) {
+      const model = pending.startsWith('Meja') ? 'lab-table' : pending === 'Rak' ? 'wall-rack' : pending === 'SW1' ? 'switch-8p' : 'pc-tower';
+      ghost = clone(model);
+      ghost.traverse(node => { if (node instanceof THREE.Mesh) node.material = ghostMaterial; });
+      ghost.visible = false;
+      scene.add(ghost);
+    }
+    ++pulseId;
+    dot.visible = false;
+    marker.visible = false;
+    currentSlot = '';
+    targets = new Map();
+    objects.clear();
+    wireCurves.clear();
+    for (const mesh of dynamicMeshes.splice(0)) {
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
+    furniture.traverse(child => child.userData.disposeMaterial?.dispose());
+    furniture.clear();
+    labels.clear();
+    labelLayer.replaceChildren();
+
+    for (const id of ['Meja 1', 'Meja 2', 'Rak']) {
+      const placement = lab.placements[id];
+      if (!placement) continue;
+      const rack = id === 'Rak';
+      const site = (rack ? wallSlots : floorSlots).find(slot => slot.id === placement.slot)!;
+      const object = clone(rack ? 'wall-rack' : 'lab-table');
+      object.position.set(site.x, rack ? 1.05 : 0, site.z);
+      object.rotation.y = THREE.MathUtils.degToRad(placement.rotation);
+      object.userData.item = id;
+      objects.set(id, object);
+      furniture.add(object);
+    }
+
+    for (const id of ['SW1', ...lab.pcs.map(pc => pc.id)]) {
+      const placement = lab.placements[id];
+      if (!placement) continue;
+      const index = Number(placement.slot.split('-')[1]);
+      const isSwitch = id === 'SW1';
+      const parent = objects.get(isSwitch ? 'Rak' : `Meja ${Math.ceil(index / 2)}`);
+      const slot = parent?.getObjectByName(isSwitch ? `SLOT_rack_${index}` : `SLOT_station_${(index - 1) % 2 + 1}`);
+      if (!slot) continue;
+      const assembly = new THREE.Group();
+      assembly.userData.item = id;
+      const device = clone(isSwitch ? 'switch-8p' : 'pc-tower');
+      if (!isSwitch) {
+        device.position.set(0.32, 0, 0.02);
+        for (const [name, x, z] of [['monitor', -0.11, -0.14], ['keyboard', -0.1, 0.16], ['mouse', 0.16, 0.17]] as const) {
+          const peripheral = clone(name);
+          peripheral.position.set(x, 0, z);
+          assembly.add(peripheral);
+        }
+      }
+      assembly.add(device);
+      slot.add(assembly);
+      objects.set(id, device);
+    }
+
+    furniture.updateMatrixWorld(true);
+    const sw = objects.get('SW1');
+    for (const [id, port] of Object.entries(lab.cables)) {
+      const device = objects.get(id);
+      const start = device && origin(device, 'PORT_eth0');
+      const end = sw && origin(sw, `PORT_${port}`);
+      if (!start || !end) continue;
+      const route = new THREE.CatmullRomCurve3([
+        start, start.clone().lerp(new THREE.Vector3(start.x, 0.07, start.z - 0.22), 0.92),
+        new THREE.Vector3(end.x, 0.07, end.z + 0.26), end.clone().add(new THREE.Vector3(0, -0.07, 0.11)), end,
+      ]);
+      const cable = new THREE.Mesh(
+        new THREE.TubeGeometry(route, 26, 0.019, 6, false),
+        new THREE.MeshStandardMaterial({ color: link(lab, id) ? 0x18aa9f : 0xe88a69, roughness: 0.72 }),
+      );
+      cable.userData.item = id;
+      cable.userData.cable = true;
+      wireCurves.set(id, route);
+      dynamicMeshes.push(cable);
+      furniture.add(cable);
+    }
+
+    if (sw) {
+      for (const [port, settings] of Object.entries(lab.ports)) {
+        const pc = lab.pcs.find(item => lab.cables[item.id] === port);
+        const node = sw.getObjectByName(`LED_${port}`);
+        node?.traverse(child => {
+          if (!(child instanceof THREE.Mesh) || !(child.material instanceof THREE.MeshStandardMaterial)) return;
+          const baseMaterial = child.material;
+          const led = baseMaterial.clone();
+          led.color.set(pc && link(lab, pc.id) ? 0x42f5ab : settings.enabled ? 0x3d4c60 : 0xf15859);
+          child.material = led;
+          // The glow is local to this scene instance.
+          child.userData.disposeMaterial = led;
+        });
+      }
+    }
+
+    for (const [id, object] of objects) {
+      const point = object.getWorldPosition(new THREE.Vector3());
+      point.y += id.startsWith('Meja') ? 0.53 : id === 'Rak' ? 0.43 : id === 'SW1' ? 0.17 : 0.42;
+      label(id, point, () => actions.select(id), id === selection ? 'selected' : '');
+    }
+    colliders = [...objects.entries()].filter(([id]) => id.startsWith('Meja') || id === 'Rak')
+      .map(([, object]) => new THREE.Box3().setFromObject(object));
+
+    if (pending) {
+      for (const slot of slotsFor(lab, pending)) {
+        if (Object.entries(lab.placements).some(([id, p]) => id !== pending && p.slot === slot.id)) continue;
+        const floor = floorSlots.find(site => site.id === slot.id);
+        const wall = wallSlots.find(site => site.id === slot.id);
+        const index = Number(slot.id.split('-')[1]);
+        const desk = objects.get(`Meja ${Math.ceil(index / 2)}`);
+        const rack = objects.get('Rak');
+        const point = floor ? new THREE.Vector3(floor.x, 0.04, floor.z)
+          : wall ? new THREE.Vector3(wall.x, 1.2, wall.z + 0.11)
+            : slot.id.startsWith('desk') ? desk && origin(desk, `SLOT_station_${(index - 1) % 2 + 1}`)
+              : rack && origin(rack, `SLOT_rack_${index}`);
+        if (!point) continue;
+        const dimensions = floor ? new THREE.Vector3(2.2, 0.035, 0.78) : wall ? new THREE.Vector3(0.7, 0.5, 0.05) : new THREE.Vector3(0.32, 0.038, 0.2);
+        targets.set(slot.id, { point, dimensions });
+        const button = label(floor || wall ? slot.label : `Slot ${index}`, point.clone().add(new THREE.Vector3(0, 0.08, 0)), () => actions.place(slot.id), 'target');
+        button.onmouseenter = () => preview(slot.id, rotation);
+        button.onmouseleave = () => preview('', 0);
+      }
+    }
+    render();
+  }
+
+  function preview(slot: string, rotation: number, redraw = true) {
+    currentSlot = slot;
+    const target = targets.get(slot);
+    marker.visible = Boolean(target);
+    if (ghost) ghost.visible = Boolean(target);
+    if (target) {
+      marker.position.copy(target.point);
+      marker.scale.copy(target.dimensions);
+      marker.rotation.y = slot.startsWith('floor') ? THREE.MathUtils.degToRad(rotation) : 0;
+      if (ghost) {
+        ghost.position.copy(target.point);
+        ghost.rotation.y = marker.rotation.y;
+        if (slot.startsWith('wall')) ghost.position.add(new THREE.Vector3(0, -0.15, -0.11));
+      }
+    }
+    if (redraw) render();
+  }
+
+  function setPointer(event: PointerEvent) {
+    const bounds = renderer.domElement.getBoundingClientRect();
+    aim.set((event.clientX - bounds.left) / bounds.width * 2 - 1, -(event.clientY - bounds.top) / bounds.height * 2 + 1);
+  }
+
+  function hit(): Pick | null {
+    const closest = ray.intersectObject(furniture, true)[0];
+    if (!closest || (cameraMode !== 3 && closest.point.distanceTo(position.clone().add(new THREE.Vector3(0, 1.55, 0))) > 3)) return null;
+    let node = closest?.object as THREE.Object3D | undefined;
+    let port = '';
+    while (node) {
+      if (node.userData.portId) port = node.userData.portId;
+      if (node.userData.item) return { item: String(node.userData.item), port, cable: Boolean(node.userData.cable), distance: closest.distance };
+      node = node.parent ?? undefined;
+    }
+    return null;
+  }
+
+  function targetSlot(picked: Pick | null) {
+    let best = '';
+    let nearest = Infinity;
+    const eye = position.clone().add(new THREE.Vector3(0, 1.55, 0));
+    for (const [slot, target] of targets) {
+      const extent = target.dimensions.clone();
+      if (slot.startsWith('floor') && itemRotation % 180) extent.set(target.dimensions.z, extent.y, target.dimensions.x);
+      if (slot.startsWith('rack')) extent.set(0.33, 0.056, 0.24);
+      const box = new THREE.Box3().setFromCenterAndSize(target.point, extent);
+      const point = ray.ray.intersectBox(box, new THREE.Vector3());
+      if (!point || (cameraMode !== 3 && eye.distanceTo(point) > 3)) continue;
+      if (slot.startsWith('floor') && Math.abs(position.x - target.point.x) < extent.x / 2 + 0.25
+        && Math.abs(position.z - target.point.z) < extent.z / 2 + 0.25) continue;
+      const distance = ray.ray.origin.distanceTo(point);
+      const support = slot.startsWith('rack') ? 'Rak' : slot.startsWith('desk') ? `Meja ${Math.ceil(Number(slot.slice(5)) / 2)}` : '';
+      if (distance < nearest && (!picked || picked.item === support || distance <= picked.distance + 0.07)) {
+        best = slot;
+        nearest = distance;
+      }
+    }
+    return best;
+  }
+
+  function aimAtScene() {
+    ray.setFromCamera(cameraMode === 3 ? aim : pointer, camera);
+    const picked = hit();
+    const slot = activeItem ? targetSlot(picked) : '';
+    preview(slot, itemRotation, false);
+    const name = picked ? picked.cable ? `Kabel ${picked.item}` : picked.port ? `${picked.item}/${picked.port}` : picked.item : '';
+    aimText.textContent = activeItem ? slot ? `✓ ${activeItem} · Klik kanan untuk pasang` : `${activeItem} · Bidik slot kosong dalam jangkauan`
+      : cableTool ? picked?.port ? `${name} · Klik kanan untuk sambung` : 'Kabel Ethernet · Bidik port'
+      : name ? `${name} · E untuk periksa` : '';
+    return picked;
+  }
+
+  function clearHold() {
+    held = undefined;
+    holdBar.hidden = true;
+  }
+
+  function removalTarget(picked: Pick | null) {
+    if (!picked?.port || picked.cable) return picked;
+    const peer = picked.item === 'SW1' ? Object.keys(cables).find(id => cables[id] === picked.port)
+      : cables[picked.item] ? picked.item : undefined;
+    return peer ? { ...picked, item: peer, cable: true } : picked;
+  }
+
+  function pause() {
+    keys.clear();
+    clearHold();
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+  }
+
+  function updateCamera() {
+    const eye = position.clone().add(new THREE.Vector3(0, 1.55, 0));
+    const direction = new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+    const target = eye.clone().addScaledVector(direction, 4);
+    camera.position.copy(eye);
+    if (cameraMode === 2) {
+      const offset = new THREE.Vector3(0.52, 0.36, 1.65).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+      const desired = eye.clone().add(offset);
+      desired.x = THREE.MathUtils.clamp(desired.x, -2.84, 2.84);
+      desired.z = THREE.MathUtils.clamp(desired.z, -2.84, 2.84);
+      const path = desired.clone().sub(eye);
+      const obstruction = new THREE.Ray(eye, path.clone().normalize());
+      for (const box of colliders) {
+        const point = obstruction.intersectBox(box, new THREE.Vector3());
+        if (point && eye.distanceTo(point) < eye.distanceTo(desired)) {
+          desired.copy(point).lerp(eye, 0.12);
+        }
+      }
+      camera.position.copy(desired);
+    }
+    camera.lookAt(target);
+    player.visible = cameraMode !== 1 && camera.position.distanceTo(position) > 1.65;
+    camera.updateMatrixWorld();
+  }
+
+  function mode(next: CameraMode) {
+    pause();
+    cameraMode = next;
+    host.dataset.camera = String(next);
+    controls.enabled = next === 3;
+    hud.hidden = next === 3;
+    labelLayer.hidden = next !== 3;
+    interior.visible = next !== 3;
+    player.visible = next !== 1;
+    preview('', 0, false);
+    actions.camera(next);
+    if (next === 3) reset();
+    else {
+      updateCamera();
+      render();
+    }
+  }
+
+  function restart() {
+    position.set(0, 0, 2.65);
+    player.position.copy(position);
+    yaw = 0;
+    pitch = -0.15;
+    mode(1);
+  }
+
+  function editable(target: EventTarget | null) {
+    return target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable], dialog'));
+  }
+
+  document.addEventListener('keydown', event => {
+    if (editable(event.target) || (cameraMode !== 3 && !locked) || event.altKey || event.ctrlKey || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (locked && ['w', 'a', 's', 'd'].includes(key)) {
+      event.preventDefault();
+      keys.add(key);
+    }
+    if (event.repeat) return;
+    if (key === 'r') actions.rotate();
+    if (key === 'e' && locked) {
+      const picked = aimAtScene();
+      if (picked && !picked.cable) {
+        pause();
+        workUntil = performance.now() + 650;
+        actions.select(picked.item);
+      }
+    }
+  });
+  document.addEventListener('keyup', event => keys.delete(event.key.toLowerCase()));
+  document.addEventListener('pointerlockchange', () => {
+    locked = document.pointerLockElement === canvas && cameraMode !== 3;
+    host.classList.toggle('mouse-locked', locked);
+    if (!locked) {
+      keys.clear();
+      clearHold();
+    }
+  });
+  document.addEventListener('pointerlockerror', () => actions.message('Kontrol mouse tidak tersedia. Gunakan kamera 3 untuk menata lab.'));
+  document.addEventListener('mousemove', event => {
+    if (!locked) return;
+    yaw -= event.movementX * 0.0024;
+    pitch = THREE.MathUtils.clamp(pitch - event.movementY * 0.0024, -1.35, 1.35);
+    updateCamera();
+    aimAtScene();
+    render();
+  });
+  document.addEventListener('pointerup', event => { if (event.button === 0) clearHold(); });
+  canvas.addEventListener('pointerleave', () => { if (cameraMode === 3) clearHold(); });
+  window.addEventListener('blur', pause);
+  canvas.addEventListener('wheel', event => {
+    if (!locked) return;
+    event.preventDefault();
+    actions.scroll(Math.sign(event.deltaY));
+  }, { passive: false });
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('pointermove', event => {
+    if (cameraMode !== 3) return;
+    if (held && held.start.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) clearHold();
+    setPointer(event);
+    aimAtScene();
+    if (activeItem) render();
+  });
+  canvas.addEventListener('pointerdown', event => {
+    if (cameraMode !== 3 && !locked) {
+      if (event.button === 0) void canvas.requestPointerLock();
+      return;
+    }
+    if (cameraMode === 3) setPointer(event);
+    const picked = aimAtScene();
+    if (event.button === 2) {
+      if (currentSlot) actions.place(currentSlot);
+      else if (cableTool && picked?.port) actions.port(picked.item, picked.port);
+      else if (activeItem || cableTool) actions.message(activeItem ? 'Tidak ada slot pemasangan yang valid dalam jangkauan.' : 'Bidik port Ethernet yang kosong.');
+      workUntil = performance.now() + 650;
+    } else if (event.button === 0 && picked) {
+      held = { target: removalTarget(picked)!, started: performance.now(), start: new THREE.Vector2(event.clientX, event.clientY) };
+      holdBar.value = 0;
+      holdBar.hidden = false;
+    }
+  });
+  canvas.addEventListener('dblclick', () => {
+    if (cameraMode === 3) {
+      const picked = aimAtScene();
+      if (picked) {
+        actions.select(picked.item);
+        focus(picked.item);
+      }
+    }
+  });
+
+  let lastTime = 0;
+  function animate(now: number) {
+    requestAnimationFrame(animate);
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+    let moved = false;
+    if (locked && keys.size) {
+      const strafe = Number(keys.has('d')) - Number(keys.has('a'));
+      const forward = Number(keys.has('w')) - Number(keys.has('s'));
+      const motion = new THREE.Vector3(strafe, 0, -forward).normalize()
+        .applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw).multiplyScalar(dt * 2.45);
+      const previous = position.clone();
+      for (const axis of ['x', 'z'] as const) {
+        const next = position.clone();
+        next[axis] = THREE.MathUtils.clamp(next[axis] + motion[axis], -2.72, 2.72);
+        const blocked = colliders.some(box => next.x > box.min.x - 0.25 && next.x < box.max.x + 0.25
+          && next.z > box.min.z - 0.25 && next.z < box.max.z + 0.25);
+        if (!blocked) position[axis] = next[axis];
+      }
+      moved = !previous.equals(position);
+    }
+    if (held) {
+      const picked = removalTarget(aimAtScene());
+      if (!picked || picked.item !== held.target.item || picked.cable !== held.target.cable || picked.port !== held.target.port) clearHold();
+      else {
+        holdBar.value = now - held.started;
+        if (holdBar.value >= 600) {
+          clearHold();
+          workUntil = now + 650;
+          actions.remove(picked.item, picked.cable);
+        }
+      }
+    }
+    if (cameraMode === 3) return;
+    player.position.copy(position);
+    player.rotation.y = yaw + Math.PI;
+    const animation = now < workUntil ? 'Work' : moved ? 'Walk' : 'Idle';
+    if (animation !== playing) {
+      clips.get(playing)?.fadeOut(0.18);
+      clips.get(animation)?.reset().fadeIn(0.18).play();
+      playing = animation;
+    }
+    if (moved || cameraMode === 2) {
+      mixer.update(dt);
+      updateCamera();
+      if (locked) aimAtScene();
+      render();
+    }
+  }
+
+  function pulse(trace?: Trace) {
+    const id = ++pulseId;
+    const path = trace?.pc && wireCurves.get(trace.pc);
+    dot.visible = Boolean(path);
+    if (!path) return render();
+    let start: number | undefined;
+    const frame = (now: number) => {
+      if (id !== pulseId) return;
+      start ??= now;
+      const progress = Math.min(Math.max((now - start) / 570, 0), 1);
+      dot.position.copy(path.getPointAt(trace?.reverse ? 1 - progress : progress));
+      dot.visible = progress < 1;
+      render();
+      if (dot.visible) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
+
+  controls.addEventListener('change', render);
+  new ResizeObserver(size).observe(host);
+  size();
+  restart();
+  requestAnimationFrame(animate);
+  return { update, reset: () => mode(3), restart, mode, pause, focus, pulse };
+}

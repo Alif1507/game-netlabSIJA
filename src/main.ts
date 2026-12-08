@@ -1,0 +1,597 @@
+import './style.css';
+import { createScene, type CameraMode, type SceneView } from './scene.ts';
+import { assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
+import { load, save, type Save } from './storage.ts';
+
+const app = document.querySelector<HTMLDivElement>('#app')!;
+const empty: Save = { version: 1, level: 1, unlocked: false, completed: [], labs: {} };
+const progress = await load() ?? empty;
+let lab = progress.labs[progress.level] ?? createLab(progress.level);
+const histories: Record<Level, Lab[]> = { 1: [], 2: [] };
+const logs: Record<Level, string[]> = { 1: [], 2: [] };
+let view: SceneView | undefined;
+let selected = '';
+let pending = '';
+let rotation = 0;
+let camera: CameraMode = 1;
+let tool = '';
+let cableEnd: { item: string; port: string } | undefined;
+let sideTab = 'inventory';
+let outputTab = 'trace';
+let checks: Check[] = [];
+let trace: Trace[] = [];
+let traceIndex = 0;
+let traceStatus = '';
+let collapsed = false;
+
+const paths = {
+  lab: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4M7 10h3l2-3 2 6 2-3h1"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+  map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15"/>',
+  undo: '<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
+  box: '<path d="m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10"/>',
+  cable: '<path d="M7 3v5m-3-5v5m-1 0h5v2a2.5 2.5 0 0 1-5 0V8Zm3 5v3a4 4 0 0 0 8 0v-5a4 4 0 0 1 8 0"/>',
+  ping: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  terminal: '<path d="m4 6 6 6-6 6m9 0h7"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  rack: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 9h14M5 15h14M8 6h1m-1 6h1m-1 6h1"/>',
+};
+function icon(name: keyof typeof paths) {
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`;
+}
+
+function html(value: unknown) {
+  return String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
+}
+
+function button(action: string, label: string, value = '', options = '') {
+  return `<button type="button" data-action="${action}" data-value="${html(value)}" ${options}>${label}</button>`;
+}
+
+app.innerHTML = `
+  <header class="top">
+    <button class="brand" data-action="map">${icon('lab')}<span>SIJA <strong>NetLab</strong><small>3D</small></span></button>
+    <div class="top-right"><span id="autosave" role="status"><i></i> Penyimpanan lokal</span>${button('map', icon('map') + ' Peta kampus', '', 'class="outline"')}</div>
+  </header>
+  <main>
+    <section class="heading" id="heading"></section>
+    <section class="workspace" aria-label="Meja kerja">
+      <aside class="panel inventory" id="inventory"></aside>
+      <section class="stage panel" aria-label="Viewport 3D">
+        <div class="stage-head"><span>${icon('layers')} Ruang praktik 3D</span><div id="cameras" class="camera-controls" aria-label="Sudut pandang"></div></div>
+        <div id="viewport"><p id="scene-status" role="status">Memuat model laboratorium…</p></div>
+        <div id="hotbar" class="hotbar" aria-label="Inventaris cepat"></div>
+        <div class="stage-foot" id="controls-help"></div>
+      </section>
+      <aside class="panel inspector" id="inspector"></aside>
+    </section>
+    <div class="notice" id="notice" role="status" aria-live="polite"></div>
+    <section class="panel output" aria-label="Pengujian jaringan" id="output"></section>
+  </main>
+  <dialog id="campus" aria-labelledby="campus-title"></dialog>
+`;
+
+const heading = document.querySelector<HTMLElement>('#heading')!;
+const inventoryPanel = document.querySelector<HTMLElement>('#inventory')!;
+const inspector = document.querySelector<HTMLElement>('#inspector')!;
+const output = document.querySelector<HTMLElement>('#output')!;
+const notice = document.querySelector<HTMLElement>('#notice')!;
+const campus = document.querySelector<HTMLDialogElement>('#campus')!;
+const saveStatus = document.querySelector<HTMLElement>('#autosave')!;
+const cameras = document.querySelector<HTMLElement>('#cameras')!;
+const hotbar = document.querySelector<HTMLElement>('#hotbar')!;
+const controlsHelp = document.querySelector<HTMLElement>('#controls-help')!;
+
+function options(ids: string[], chosen: string) {
+  return ids.map(id => `<option ${id === chosen ? 'selected' : ''} value="${html(id)}">${html(id)}</option>`).join('');
+}
+
+function persist() {
+  progress.labs[lab.level] = lab;
+  progress.level = lab.level;
+  void save(progress).then(ok => {
+    saveStatus.innerHTML = ok ? '<i></i> Tersimpan lokal' : '<i class="warn"></i> Penyimpanan gagal';
+  });
+}
+
+function inform(message: string, error = false) {
+  notice.textContent = message;
+  notice.classList.toggle('error', error);
+}
+
+function mutate(change: () => string, message: string, undoable = false) {
+  const previous = undoable ? structuredClone(lab) : undefined;
+  const error = change();
+  if (error) {
+    inform(error, true);
+    return false;
+  }
+  if (previous) histories[lab.level].push(previous);
+  examsStale();
+  persist();
+  inform(message);
+  return true;
+}
+
+function examsStale() {
+  checks = [];
+  trace = [];
+  traceIndex = 0;
+  traceStatus = '';
+}
+
+function renderHeading() {
+  const room = rooms[lab.level];
+  heading.innerHTML = `
+    <div><div class="breadcrumb">Kampus <span>›</span> Level ${lab.level} <span>·</span> ${room.topic}</div>
+    <h1>${room.title}</h1><p>${room.ticket}</p></div>
+    <div class="heading-actions">${button('undo', icon('undo') + ' Urungkan', '', `class="outline" ${histories[lab.level].length ? '' : 'disabled'}`)}
+    ${button('submit', 'Serahkan lab ' + icon('arrow'), '', 'class="primary"')}</div>`;
+}
+
+function itemIcon(item: string) {
+  if (item === 'Rak' || item === 'SW1') return icon('rack');
+  return item.startsWith('PC') ? icon('lab') : icon('box');
+}
+
+function renderInventory() {
+  const list = inventory(lab);
+  const placed = Object.keys(lab.placements).length;
+  const cableCount = Object.keys(lab.cables).length;
+  const isModule = sideTab === 'module';
+  inventoryPanel.innerHTML = `
+    <div class="tabs">
+      ${button('side', 'Inventaris', 'inventory', `aria-pressed="${!isModule}"`)}
+      ${button('side', 'Modul', 'module', `aria-pressed="${isModule}"`)}
+    </div>
+    ${isModule ? `<div class="panel-content module">
+      <h2>Tiket kerja</h2><p>${rooms[lab.level].ticket}</p>
+      <h3>Rencana alamat</h3><table><thead><tr><th>PC</th><th>IPv4 /24</th>${lab.level === 2 ? '<th>VLAN</th>' : ''}</tr></thead>
+      <tbody>${lab.pcs.map(pc => `<tr><td>${pc.id}</td><td>${pc.expected}</td>${lab.level === 2 ? `<td>${pc.vlan}</td>` : ''}</tr>`).join('')}</tbody></table>
+      ${lab.level === 1 ? '<ol><li>Pasang meja dan rak.</li><li>Pasang kedua PC dan SW1.</li><li>Sambungkan setiap eth0 ke port switch yang bebas.</li><li>Isi IPv4, uji ping, lalu serahkan lab.</li></ol>'
+        : '<p>Gateway dikosongkan. VLAN 10 untuk guru dan VLAN 20 untuk siswa.</p><details><summary>Petunjuk konsol</summary><pre>enable\nconfigure terminal\nvlan 10\nname GURU\nexit\ninterface p1\nswitchport mode access\nswitchport access vlan 10\nend\nshow vlan brief</pre><p>Ulangi untuk VLAN 20. Gunakan port yang tersambung pada labmu.</p></details>'}
+    </div>` : `<div class="panel-content">
+      <div class="section-title"><h2>Perangkat lab</h2><span>${placed}/${list.length} terpasang</span></div>
+      <div class="items">${list.map(id => button('item', `<span class="item-icon">${itemIcon(id)}</span><span>${id}<small>${lab.placements[id] ? 'Terpasang' : id === 'Rak' ? 'Rak dinding' : id === 'SW1' ? 'Switch 8 port' : id.startsWith('PC') ? 'Workstation' : '2 slot workstation'}</small></span><b>${lab.placements[id] ? '✓' : '+'}</b>`, id, `class="item ${selected === id || pending === id ? 'active' : ''}"`)).join('')}</div>
+      <div class="inventory-cable">${icon('cable')} <div>Kabel Ethernet<small>${cableCount}/${lab.pcs.length} digunakan</small></div></div>
+    </div>`}`;
+}
+
+function renderInspector() {
+  const pc = lab.pcs.find(device => device.id === selected);
+  const activeLink = pc && link(lab, pc.id);
+  const endpointInfo = cableEnd ? `<div class="cable-notice">${icon('cable')} ${cableEnd.item}/${cableEnd.port} dipilih. Pilih ujung lain.</div>` : '';
+  let body = '';
+  if (pending) {
+    const slots = slotsFor(lab, pending);
+    const targets = slots.filter(slot => !Object.entries(lab.placements).some(([id, p]) => id !== pending && p.slot === slot.id));
+    const instruction = pending.startsWith('Meja') ? 'Pilih area lantai.' : pending === 'Rak' ? 'Pilih titik dinding.' : pending === 'SW1' ? 'Pilih slot pada rak.' : 'Pilih slot pada meja.';
+    body = `<h2>Pasang ${pending}</h2><p>${instruction}</p>
+      ${pending.startsWith('Meja') ? button('rotate', `Putar 90° <small>(${rotation}°)</small>`, '', 'class="outline full"') : ''}
+      <div class="stack">${targets.map(slot => button('place', slot.label, slot.id, 'class="choice"')).join('')}</div>
+      ${targets.length ? '' : '<p>Belum ada slot kosong yang sesuai.</p>'}
+      ${button('cancel', 'Batalkan', '', 'class="outline full"')}`;
+  } else if (pc && lab.placements[pc.id]) {
+    body = `<div class="section-title"><h2>${pc.id}</h2><span class="state ${activeLink ? 'up' : ''}">${activeLink ? 'Link up' : 'Link down'}</span></div>
+      <form id="ip-form"><label>Alamat IPv4<input name="ip" value="${html(pc.ip)}" placeholder="192.168.x.x" inputmode="decimal" required></label>
+      <label>Prefix<input name="prefix" type="number" min="1" max="32" value="${pc.prefix}" required></label>
+      <button class="primary full">Simpan IPv4</button></form>
+      <h3>Port Ethernet</h3>
+      ${button('port', `eth0 <span>${lab.cables[pc.id] ? `SW1/${lab.cables[pc.id]}` : 'Pilih port'}</span>`, `${pc.id}|eth0`, 'class="choice full"')}
+      ${lab.cables[pc.id] ? button('unplug', 'Lepas kabel', pc.id, 'class="outline full"') : ''}
+      ${cableEnd?.item === pc.id && !lab.cables[pc.id] ? `<h3>Port SW1</h3><div class="port-grid">${portIds.map(port => button('port', port, `SW1|${port}`, `class="choice" ${!lab.placements.SW1 || Object.values(lab.cables).includes(port) ? 'disabled' : ''}`)).join('')}</div>` : ''}
+      <div class="device-actions">${button('focus', 'Fokus port', pc.id, 'class="outline"')}${button('power', pc.power ? 'Matikan PC' : 'Nyalakan PC', pc.id, 'class="outline"')}</div>`;
+  } else if (selected === 'SW1' && lab.placements.SW1) {
+    body = `<div class="section-title"><h2>SW1</h2><span class="state ${lab.switchPower ? 'up' : ''}">${lab.switchPower ? 'Daya aktif' : 'Mati'}</span></div>
+      <h3>Port akses</h3><div class="stack ports">${portIds.map(port => {
+        const peer = lab.pcs.find(device => lab.cables[device.id] === port);
+        const state = peer && link(lab, peer.id);
+        return button('port', `<i class="${state ? 'up' : ''}"></i>${port} <span>${peer?.id ?? 'Kosong'} · VLAN ${lab.ports[port].vlan}</span>`, `SW1|${port}`, `class="choice ${cableEnd?.item === 'SW1' && cableEnd.port === port ? 'active' : ''}"`);
+      }).join('')}</div>
+      ${cableEnd?.item === 'SW1' ? `<h3>Port PC</h3><div class="stack">${lab.pcs.filter(device => lab.placements[device.id] && !lab.cables[device.id]).map(device => button('port', `${device.id}/eth0`, `${device.id}|eth0`, 'class="choice"')).join('') || '<p>Tidak ada port PC kosong.</p>'}</div>` : ''}
+      ${button('output', icon('terminal') + ' Buka konsol', 'console', 'class="outline full"')}
+      <div class="device-actions">${button('focus', 'Fokus port', 'SW1', 'class="outline"')}${button('power', lab.switchPower ? 'Matikan SW1' : 'Nyalakan SW1', 'SW1', 'class="outline"')}</div>`;
+  } else if (selected && lab.placements[selected]) {
+    body = `<h2>${selected}</h2><p>${html(slotsFor(lab, selected).find(slot => slot.id === lab.placements[selected].slot)?.label ?? '')}</p>
+      ${button('move', 'Pindahkan', selected, 'class="outline full"')}`;
+  } else {
+    body = `<div class="inspector-empty"><span>${icon('target')}</span><h2>Periksa perangkat</h2>
+      <p>${lab.level === 1 ? 'Mulai dengan memilih meja dari inventaris. Pasang perangkat, lalu sambungkan port Ethernet.' : 'Pilih item dari inventaris atau klik perangkat di ruangan.'}</p></div>`;
+  }
+  if (selected && !pending && lab.placements[selected] && (pc || selected === 'SW1')) {
+    body += button('move', 'Pindahkan perangkat', selected, 'class="outline full"');
+  }
+  inspector.innerHTML = `<div class="panel-title">${icon('target')} Inspektur${selected ? button('close-device', 'Tutup', '', 'class="outline close-device"') : ''}</div><div class="panel-content">${endpointInfo}${body}</div>`;
+}
+
+function renderOutput() {
+  const ids = lab.pcs.map(pc => pc.id);
+  const oldForm = output.querySelector<HTMLFormElement>('#probe-form');
+  const prior = oldForm && new FormData(oldForm);
+  let body = '';
+  if (outputTab === 'console') {
+    body = `<div class="console"><pre id="console-log" aria-live="polite">${html(logs[lab.level].slice(-80).join('\n') || 'Ketik ? untuk melihat perintah yang tersedia.')}</pre>
+      <form id="cli-form"><label for="command">${html(prompt(lab))}</label><input id="command" name="command" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Ketik perintah" required><button class="outline">Kirim</button></form></div>`;
+  } else if (outputTab === 'results') {
+    const passed = checks.length > 0 && checks.every(row => row.ok);
+    body = `<div class="results">${checks.length ? `<div class="section-title"><h2>${passed ? 'Lab lulus' : 'Lab perlu diperbaiki'}</h2><span>${checks.filter(row => row.ok).length}/${checks.length} pemeriksaan lulus</span></div>
+      <ul>${checks.map(row => `<li><span class="state ${row.ok ? 'up' : 'down'}">${row.ok ? 'Lulus' : 'Gagal'}</span><div><strong>${row.label}</strong><small>${html(row.detail)}</small></div></li>`).join('')}</ul>
+      <label>Catatan perbaikan<textarea id="report-note" rows="2" placeholder="Contoh: Saya memperbaiki VLAN port pada switch.">${html(lab.note)}</textarea></label>
+      <div class="device-actions">${button('report', 'Unduh laporan', '', 'class="outline"')}${passed && lab.level === 1 ? button('level', 'Buka Lab bersama ' + icon('arrow'), '2', 'class="primary"') : ''}</div>`
+        : '<p>Pilih Serahkan lab untuk menjalankan pemeriksaan pada konfigurasi saat ini.</p>'}</div>`;
+  } else {
+    body = `<div class="probe"><form id="probe-form">
+      <label>Dari<select name="from">${options(ids, String(prior?.get('from') ?? ids[0]))}</select></label>
+      <label>Ke<select name="to">${options(ids, String(prior?.get('to') ?? ids[1]))}</select></label>
+      <label>Prediksi<select name="prediction" required><option value="">Pilih prediksi</option><option value="up" ${prior?.get('prediction') === 'up' ? 'selected' : ''}>Terhubung</option><option value="down" ${prior?.get('prediction') === 'down' ? 'selected' : ''}>Terisolasi</option></select></label>
+      <button class="primary">Jalankan ping</button><button class="outline" name="broadcast" type="submit" formnovalidate>Uji broadcast</button>
+      </form><div class="trace"><div class="section-title"><h3>Jejak paket</h3>${trace.length ? button('step', `Langkah berikutnya · ${traceIndex}/${trace.length}`, '', `class="outline" ${traceIndex >= trace.length ? 'disabled' : ''}`) : ''}</div>
+      ${traceIndex ? `<ol aria-live="polite">${trace.slice(0, traceIndex).map(event => `<li>${html(event.text)}</li>`).join('')}</ol>` : '<p>Pilih dua PC dan jalankan pengujian.</p>'}
+      ${traceStatus && traceIndex === trace.length ? `<p class="trace-status">${html(traceStatus)}</p>` : ''}</div></div>`;
+  }
+
+  output.innerHTML = `<div class="output-head"><div class="tabs">
+    ${button('output', icon('ping') + ' Uji jaringan', 'trace', `aria-pressed="${outputTab === 'trace'}"`)}
+    ${button('output', icon('terminal') + ' Konsol SW1', 'console', `aria-pressed="${outputTab === 'console'}"`)}
+    ${button('output', icon('check') + ' Hasil lab', 'results', `aria-pressed="${outputTab === 'results'}"`)}
+    </div>${button('collapse', collapsed ? 'Bentangkan' : 'Lipat panel', '', `class="outline" aria-expanded="${!collapsed}"`)}</div>
+    ${collapsed ? '' : body}`;
+
+  const pre = document.querySelector('#console-log');
+  if (pre) pre.scrollTop = pre.scrollHeight;
+}
+
+function render() {
+  renderHeading();
+  renderInventory();
+  renderInspector();
+  renderOutput();
+  renderControls();
+  view?.update(lab, selected, pending, rotation, tool === 'cable');
+}
+
+function select(item: string) {
+  view?.pause();
+  selected = item;
+  if (lab.placements[item]) pending = '';
+  else {
+    pending = item;
+    rotation = 0;
+  }
+  render();
+}
+
+function renderControls() {
+  cameras.innerHTML = ([['1', 'Mata teknisi'], ['2', 'Ikuti teknisi'], ['3', 'Seluruh ruang']] as const).map(([id, label]) =>
+    button('camera', `<kbd>${id}</kbd> ${label}`, id, `class="outline" aria-pressed="${Number(id) === camera}"`)).join('')
+    + (camera === 3 ? button('denah', icon('target'), '', 'class="outline" title="Lihat seluruh room" aria-label="Lihat seluruh room"') : '');
+  const items = inventory(lab);
+  hotbar.innerHTML = [...items, 'cable'].map(id => {
+    const isCable = id === 'cable';
+    const count = isCable ? lab.pcs.length - Object.keys(lab.cables).length : Number(!lab.placements[id]);
+    return button('tool', `${isCable ? icon('cable') : itemIcon(id)}<span>${isCable ? 'Kabel' : id}</span><b>${count}</b>`, id,
+      `class="tool" aria-pressed="${tool === id}" title="${isCable ? 'Kabel Ethernet' : id}" ${count ? '' : 'disabled'}`);
+  }).join('');
+  controlsHelp.textContent = camera === 3
+    ? 'Roda + seret: orbit · Seret: pan · Gulir: zoom · Klik kanan: pasang · Tahan klik kiri: copot'
+    : 'Klik ruang untuk mulai · WASD: jalan · E: periksa · R: putar · Gulir: inventaris · Esc: lepas mouse';
+}
+
+function arm(item: string) {
+  tool = item;
+  if (item === 'cable') {
+    pending = '';
+    selected = '';
+  } else {
+    if (!inventory(lab).includes(item) || lab.placements[item]) return;
+    selected = item;
+    pending = item;
+    rotation = 0;
+    cableEnd = undefined;
+  }
+  render();
+}
+
+function rotate() {
+  if (!pending.startsWith('Meja')) return;
+  rotation = (rotation + 90) % 360;
+  render();
+}
+
+function placeItem(slot: string) {
+  if (!pending) return;
+  const item = pending;
+  if (!mutate(() => place(lab, item, slot, rotation), `${item} terpasang.`, true)) return;
+  pending = '';
+  tool = '';
+  selected = item;
+  render();
+}
+
+function selectPort(item: string, port: string) {
+  if (!lab.placements[item]) return inform('Pasang perangkat terlebih dahulu.', true);
+  selected = item;
+  pending = '';
+  const usedPC = item === 'SW1' ? lab.pcs.find(pc => lab.cables[pc.id] === port) : lab.cables[item] ? { id: item } : undefined;
+  if (usedPC) {
+    render();
+    inform(`${usedPC.id}/eth0 ↔ SW1/${lab.cables[usedPC.id]} · ${link(lab, usedPC.id) ? 'link up' : 'link down'}.`);
+    return;
+  }
+  if (cableEnd?.item === item && cableEnd.port === port) {
+    cableEnd = undefined;
+    inform('Pemilihan kabel dibatalkan.');
+  } else if (!cableEnd || (cableEnd.item === 'SW1') === (item === 'SW1')) {
+    tool = 'cable';
+    cableEnd = { item, port };
+    inform(`${item}/${port} dipilih. Pilih ujung kabel yang lain.`);
+  } else {
+    const pc = item === 'SW1' ? cableEnd.item : item;
+    const switchPort = item === 'SW1' ? port : cableEnd.port;
+    if (mutate(() => connect(lab, pc, switchPort), `${pc}/eth0 ↔ SW1/${switchPort} tersambung.`, true)) {
+      cableEnd = undefined;
+      selected = pc;
+    }
+  }
+  render();
+}
+
+function showCampus() {
+  view?.pause();
+  campus.innerHTML = `<div class="dialog-heading"><div><div class="breadcrumb">SIJA NetLab 3D</div><h2 id="campus-title">Peta kampus</h2></div>${button('close-map', 'Tutup', '', 'class="outline"')}</div>
+    <div class="room-list">${([1, 2] as const).map(level => {
+      const available = level === 1 || progress.unlocked;
+      const room = rooms[level];
+      return button('level', `<span class="room-number">${level}</span><span><strong>${room.title}</strong><small>${room.topic} · ${progress.completed.includes(level) ? 'Lulus' : available ? 'Terbuka' : 'Selesaikan Level 1'}</small></span>${icon(available ? 'arrow' : 'lock')}`, String(level), `class="room-card" ${available ? '' : 'disabled'}`);
+    }).join('')}</div>`;
+  if (!campus.open) campus.showModal();
+}
+
+function openLevel(level: Level) {
+  if (level === 2 && !progress.unlocked) return;
+  campus.close();
+  selected = '';
+  pending = '';
+  tool = '';
+  cableEnd = undefined;
+  checks = [];
+  trace = [];
+  traceIndex = 0;
+  traceStatus = '';
+  sideTab = 'inventory';
+  outputTab = 'trace';
+  lab = progress.labs[level] ?? createLab(level);
+  persist();
+  render();
+  view?.restart();
+  inform(`Tiket Level ${level} dibuka.`);
+}
+
+function step() {
+  if (traceIndex < trace.length) {
+    const event = trace[traceIndex++];
+    renderOutput();
+    output.querySelector('.trace li:last-child')?.scrollIntoView({ block: 'nearest' });
+    view?.pulse(event);
+  }
+}
+
+function downloadReport() {
+  const lines = [
+    `SIJA NetLab 3D · Level ${lab.level} · ${rooms[lab.level].title}`, '',
+    ...lab.pcs.map(pc => `${pc.id} · ${pc.ip || 'tanpa IPv4'}/${pc.prefix} · ${lab.cables[pc.id] ? `SW1/${lab.cables[pc.id]} VLAN ${lab.ports[lab.cables[pc.id]].vlan}` : 'tanpa kabel'}`),
+    '', 'Pemeriksaan lab', ...checks.map(row => `${row.ok ? 'LULUS' : 'GAGAL'} · ${row.label} · ${row.detail}`),
+    '', 'Pengujian pemain', ...(lab.probes?.length ? lab.probes : ['Belum ada pengujian manual.']), '',
+    `Catatan perbaikan: ${lab.note.trim() || '—'}`,
+  ];
+  const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `sija-netlab-level-${lab.level}.txt`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+
+app.addEventListener('click', event => {
+  const control = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]');
+  if (!control) return;
+  const value = control.dataset.value ?? '';
+  switch (control.dataset.action) {
+    case 'item': select(value); break;
+    case 'tool': arm(value); break;
+    case 'camera': view?.mode(Number(value) as CameraMode); break;
+    case 'close-device': closeDevice(); break;
+    case 'move':
+      view?.mode(3);
+      pending = value;
+      rotation = lab.placements[value].rotation;
+      render();
+      break;
+    case 'rotate': rotate(); break;
+    case 'place': placeItem(value); break;
+    case 'cancel': cancel(); break;
+    case 'port': {
+      const [device, port] = value.split('|');
+      selectPort(device, port);
+      break;
+    }
+    case 'power':
+      mutate(() => {
+        if (value === 'SW1') lab.switchPower = !lab.switchPower;
+        else {
+          const pc = lab.pcs.find(device => device.id === value)!;
+          pc.power = !pc.power;
+        }
+        return '';
+      }, `Daya ${value} diubah.`);
+      render();
+      break;
+    case 'unplug':
+      mutate(() => { unplug(lab, value); return ''; }, `Kabel ${value} dilepas.`, true);
+      cableEnd = undefined;
+      render();
+      break;
+    case 'undo': {
+      const previous = histories[lab.level].pop();
+      if (previous) {
+        // Undo placement and wiring without reverting later configuration.
+        lab.placements = previous.placements;
+        lab.cables = previous.cables;
+        cableEnd = undefined;
+        pending = '';
+        examsStale();
+        persist();
+        render();
+        inform('Penempatan atau kabel dikembalikan.');
+      }
+      break;
+    }
+    case 'side': sideTab = value; renderInventory(); break;
+    case 'output':
+      view?.pause();
+      outputTab = value;
+      collapsed = false;
+      renderOutput();
+      if (value === 'console') output.querySelector<HTMLInputElement>('#command')?.focus();
+      break;
+    case 'submit':
+      view?.pause();
+      checks = assess(lab);
+      outputTab = 'results';
+      collapsed = false;
+      if (checks.every(row => row.ok)) {
+        if (!progress.completed.includes(lab.level)) progress.completed.push(lab.level);
+        if (lab.level === 1) progress.unlocked = true;
+        persist();
+      }
+      renderOutput();
+      output.scrollIntoView({ block: 'nearest' });
+      break;
+    case 'denah': view?.reset(); break;
+    case 'focus': view?.mode(3); view?.focus(value); break;
+    case 'step': step(); break;
+    case 'map': showCampus(); break;
+    case 'close-map': campus.close(); break;
+    case 'level': openLevel(value === '2' ? 2 : 1); break;
+    case 'report': downloadReport(); break;
+    case 'collapse': collapsed = !collapsed; renderOutput(); break;
+  }
+});
+
+function cancel() {
+  if (!pending && !cableEnd && !tool) return;
+  pending = '';
+  cableEnd = undefined;
+  tool = '';
+  render();
+  inform('Tindakan dibatalkan.');
+}
+
+function closeDevice() {
+  view?.pause();
+  selected = '';
+  pending = '';
+  if (outputTab === 'console') outputTab = 'trace';
+  render();
+}
+
+document.addEventListener('keydown', event => {
+  if (campus.open) return;
+  if (event.key === 'Escape') {
+    if (pending || cableEnd || tool) cancel();
+    else if (selected || outputTab === 'console') closeDevice();
+  }
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('input, textarea, select, [contenteditable]') || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (['1', '2', '3'].includes(event.key)) view?.mode(Number(event.key) as CameraMode);
+});
+
+app.addEventListener('input', event => {
+  const element = event.target as HTMLTextAreaElement;
+  if (element.id === 'report-note') {
+    lab.note = element.value;
+    persist();
+  }
+});
+
+app.addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target as HTMLFormElement;
+  const fields = new FormData(form);
+  if (form.id === 'ip-form') {
+    if (mutate(() => configure(lab, selected, String(fields.get('ip')).trim(), Number(fields.get('prefix'))), `IPv4 ${selected} disimpan.`)) render();
+  } else if (form.id === 'cli-form') {
+    const command = String(fields.get('command')).trim();
+    if (!command) return;
+    const before = prompt(lab);
+    const initial = JSON.stringify(lab.ports);
+    const result = cli(lab, command);
+    logs[lab.level].push(`${before} ${command}${result.output ? '\n' + result.output : ''}`);
+    if (result.ok) persist();
+    if (JSON.stringify(lab.ports) !== initial) {
+      examsStale();
+      view?.update(lab, selected, pending, rotation, tool === 'cable');
+    }
+    renderInspector();
+    renderOutput();
+    output.querySelector<HTMLInputElement>('#command')?.focus();
+  } else if (form.id === 'probe-form') {
+    const from = String(fields.get('from'));
+    const to = String(fields.get('to'));
+    const isBroadcast = ((event as SubmitEvent).submitter as HTMLButtonElement | null)?.name === 'broadcast';
+    const result = isBroadcast ? broadcast(lab, from) : ping(lab, from, to);
+    const predicted = fields.get('prediction') === 'up';
+    trace = result.events;
+    traceIndex = 0;
+    traceStatus = isBroadcast ? (result.ok ? 'Broadcast dikirim' : 'Broadcast gagal')
+      : `Ping ${result.ok ? 'berhasil' : 'gagal'} · Prediksi ${predicted === result.ok ? 'tepat' : 'belum tepat'}`;
+    (lab.probes ??= []).push(`${isBroadcast ? `Broadcast ${from}` : `Ping ${from} → ${to}`} · ${result.events.at(-1)!.text}`);
+    persist();
+    step();
+  }
+});
+
+render();
+void createScene(document.querySelector('#viewport')!, {
+  select,
+  place: slot => {
+    placeItem(slot);
+    if (document.querySelector('#viewport.mouse-locked') && !pending) {
+      selected = '';
+      renderInspector();
+    }
+  },
+  port: selectPort,
+  camera: mode => { camera = mode; renderControls(); },
+  message: message => inform(message, true),
+  rotate,
+  scroll: delta => {
+    const items = [...inventory(lab).filter(id => !lab.placements[id]), ...(Object.keys(lab.cables).length < lab.pcs.length ? ['cable'] : [])];
+    if (!items.length) return;
+    const index = items.indexOf(tool);
+    arm(items[index < 0 ? delta < 0 ? items.length - 1 : 0 : (index + delta + items.length) % items.length]);
+  },
+  remove: (id, isCable) => {
+    if (mutate(() => {
+      if (!isCable) return removeItem(lab, id);
+      if (!lab.cables[id]) return 'Kabel sudah dilepas.';
+      unplug(lab, id);
+      return '';
+    }, isCable ? `Kabel ${id} dilepas.` : `${id} dikembalikan ke inventaris.`, true)) {
+      if (!isCable && selected === id) selected = '';
+      cableEnd = undefined;
+      render();
+    }
+  },
+}).then(scene => {
+  view = scene;
+  document.querySelector('#scene-status')?.remove();
+  render();
+}).catch(error => {
+  console.warn('Viewport 3D:', error);
+  const status = document.querySelector('#scene-status')!;
+  status.textContent = 'Ruang 3D tidak dapat dimuat. Gunakan Inventaris dan Inspektur untuk melanjutkan.';
+});
