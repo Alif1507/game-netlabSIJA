@@ -1,4 +1,5 @@
 import './style.css';
+import { Soundtrack } from './soundtrack.ts';
 import { createScene, type CameraMode, type SceneView } from './scene.ts';
 import { assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
 import { load, save, type Save } from './storage.ts';
@@ -14,6 +15,19 @@ let selected = '';
 let pending = '';
 let rotation = 0;
 let camera: CameraMode = 1;
+let screen = 'start';
+let returnScreen = 'menu';
+let briefing: Level = 1;
+let drawer = '';
+let hasSave = Boolean(progress.labs[progress.level]);
+let preferences = { volume: 0.7, effects: 0.8, music: 0.55, shuffle: true, mute: false, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches };
+try { preferences = { ...preferences, ...JSON.parse(localStorage.getItem('netlab-preferences') ?? '{}') }; } catch {}
+let audio: AudioContext | undefined;
+let effectsBus: GainNode | undefined;
+const soundtrack = new Soundtrack();
+let cutsceneTimer: number | undefined;
+let cutsceneLevel: Level | undefined;
+let submittingPassed = false;
 let tool = '';
 let cableEnd: { item: string; port: string } | undefined;
 let sideTab = 'inventory';
@@ -84,12 +98,125 @@ const saveStatus = document.querySelector<HTMLElement>('#autosave')!;
 const cameras = document.querySelector<HTMLElement>('#cameras')!;
 const hotbar = document.querySelector<HTMLElement>('#hotbar')!;
 const controlsHelp = document.querySelector<HTMLElement>('#controls-help')!;
+const menu = document.createElement('section');
+menu.className = 'game-menu';
+app.append(menu);
+const quick = document.createElement('nav');
+quick.className = 'quick-actions';
+quick.innerHTML = button('drawer', 'Inventaris', 'inventory') + button('drawer', 'Modul', 'module')
+  + button('output', 'Uji jaringan', 'trace') + button('pause-menu', 'Jeda');
+app.append(quick);
+
+function tone(kind: string, source?: string) {
+  if (!audio || !effectsBus || preferences.mute || screen === 'cutscene') return;
+  const frequencies: Record<string, number> = { menu: 580, seat: 195, rack: 310, plug: 940, unplug: 440, reject: 125, pass: 860 };
+  const oscillator = audio.createOscillator();
+  const gain = audio.createGain();
+  const pan = audio.createStereoPanner();
+  const position = view?.soundPosition(source);
+  pan.pan.value = position?.pan ?? 0;
+  const time = audio.currentTime;
+  oscillator.type = kind === 'pass' || kind === 'menu' ? 'sine' : 'triangle';
+  oscillator.frequency.setValueAtTime(frequencies[kind] ?? 580, time);
+  oscillator.frequency.exponentialRampToValueAtTime((frequencies[kind] ?? 580) * (kind === 'pass' ? 1.48 : 0.66), time + 0.09);
+  gain.gain.setValueAtTime((position?.gain ?? 1) * 0.22, time);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.15);
+  oscillator.connect(gain).connect(pan).connect(effectsBus);
+  oscillator.start(time);
+  oscillator.stop(time + 0.16);
+}
+
+function syncAudio() {
+  const quiet = preferences.mute || screen === 'cutscene';
+  if (effectsBus) effectsBus.gain.value = quiet ? 0 : preferences.volume * preferences.effects;
+  soundtrack.sync(Boolean(audio) && screen !== 'start' && !quiet, preferences.volume * preferences.music, preferences.shuffle);
+}
+
+function savePreferences() {
+  try { localStorage.setItem('netlab-preferences', JSON.stringify(preferences)); } catch {}
+  syncAudio();
+}
+
+function fullscreen() {
+  try {
+    const change = document.fullscreenElement ? document.exitFullscreen?.() : app.requestFullscreen?.();
+    void change?.catch(() => {});
+  } catch {}
+}
+
+function setScreen(next: string) {
+  view?.pause();
+  screen = next;
+  app.dataset.screen = next;
+  syncAudio();
+  app.querySelector('main')!.inert = next !== 'game';
+  if (next === 'game') {
+    menu.hidden = true;
+    return;
+  }
+  if (next === 'start' || next === 'menu' || next === 'rooms' || next === 'brief') view?.menuCamera();
+  menu.hidden = false;
+  const room = rooms[briefing];
+  const last = rooms[lab.level];
+  const display = document.fullscreenElement ? 'Keluar layar penuh' : 'Layar penuh';
+  let body = '';
+  if (next === 'start') body = '<h1>SIJA NetLab 3D</h1>' + button('start', 'Masuk ke lab', '', 'class="primary"');
+  if (next === 'menu') body = '<h1>Jadwal praktik</h1>' + button('practice', 'Mulai praktik', '', 'class="primary"')
+    + (hasSave ? button('resume-save', 'Lanjutkan', '', 'class="outline"') + `<p>${last.title} · ${lab.probes?.at(-1) ? 'Lanjutkan pengujian jaringan' : last.ticket}</p>` : '')
+    + button('rooms', 'Pilih room', '', 'class="outline"') + button('settings', 'Pengaturan', '', 'class="outline"')
+    + button('fullscreen', display, '', 'class="outline"');
+  if (next === 'rooms') body = '<h1>Peta kampus</h1>' + ([1, 2] as const).map(level =>
+    button('brief', `Level ${level} · ${rooms[level].title} · ${progress.completed.includes(level) ? 'Selesai' : level === 2 && !progress.unlocked ? 'Terkunci' : 'Terbuka'}`, String(level),
+      `class="outline" ${level === 2 && !progress.unlocked ? 'disabled' : ''}`)).join('') + button('main-menu', 'Kembali', '', 'class="outline"');
+  if (next === 'brief') body = `<h1>${room.title}</h1><p>${room.ticket}</p>` + button('enter-room', 'Masuk room', '', 'class="primary"')
+    + button('rooms', 'Kembali', '', 'class="outline"');
+  if (next === 'cutscene') body = `<p>07.15 · Level ${briefing}</p><h1>${room.title}</h1><p>${room.ticket}</p>`
+    + button('skip-cutscene', 'Lewati cutscene', '', 'class="outline"');
+  if (next === 'pause') body = '<h1>Praktik dijeda</h1>' + button('resume', 'Lanjutkan', '', 'class="primary"')
+    + button('settings', 'Pengaturan', '', 'class="outline"') + button('fullscreen', display, '', 'class="outline"')
+    + button('save-menu', 'Simpan &amp; kembali ke Main Menu', '', 'class="outline"');
+  if (next === 'settings') body = `<h1>Pengaturan</h1>
+    <label>Volume utama<input data-pref="volume" type="range" min="0" max="1" step=".05" value="${preferences.volume}"></label>
+    <label>Volume efek<input data-pref="effects" type="range" min="0" max="1" step=".05" value="${preferences.effects}"></label>
+    <label>Volume soundtrack<input data-pref="music" type="range" min="0" max="1" step=".05" value="${preferences.music}"></label>
+    <label class="check-pref"><input data-pref="shuffle" type="checkbox" ${preferences.shuffle ? 'checked' : ''}> Acak urutan soundtrack</label>
+    <label class="check-pref"><input data-pref="mute" type="checkbox" ${preferences.mute ? 'checked' : ''}> Matikan suara</label>
+    <label class="check-pref"><input data-pref="reduced" type="checkbox" ${preferences.reduced ? 'checked' : ''}> Kurangi animasi</label>`
+    + button('fullscreen', display, '', 'class="outline"') + button('back-settings', 'Kembali', '', 'class="primary"');
+  menu.innerHTML = `<div class="schedule">${body}</div>`;
+  menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+}
+
+function enter(resume: boolean) {
+  if (!resume) {
+    cutsceneLevel = briefing;
+    setScreen('cutscene');
+    const duration = preferences.reduced ? 1750 : 4500;
+    view?.intro(duration);
+    cutsceneTimer = window.setTimeout(finishCutscene, duration);
+    return;
+  }
+  drawer = '';
+  setScreen('game');
+  openLevel(lab.level);
+}
+
+function finishCutscene() {
+  if (screen !== 'cutscene' || cutsceneLevel === undefined) return;
+  window.clearTimeout(cutsceneTimer);
+  const level = cutsceneLevel;
+  cutsceneLevel = undefined;
+  drawer = '';
+  setScreen('game');
+  openLevel(level);
+}
 
 function options(ids: string[], chosen: string) {
   return ids.map(id => `<option ${id === chosen ? 'selected' : ''} value="${html(id)}">${html(id)}</option>`).join('');
 }
 
 function persist() {
+  hasSave = true;
   progress.labs[lab.level] = lab;
   progress.level = lab.level;
   void save(progress).then(ok => {
@@ -98,6 +225,7 @@ function persist() {
 }
 
 function inform(message: string, error = false) {
+  if (error) tone('reject', selected || pending);
   notice.textContent = message;
   notice.classList.toggle('error', error);
 }
@@ -245,12 +373,14 @@ function renderOutput() {
 }
 
 function render() {
+  app.dataset.drawer = drawer;
+  app.dataset.inspector = String(Boolean(selected || pending || cableEnd));
   renderHeading();
   renderInventory();
   renderInspector();
   renderOutput();
   renderControls();
-  view?.update(lab, selected, pending, rotation, tool === 'cable');
+  view?.update(lab, selected, pending, rotation, tool === 'cable', cableEnd);
 }
 
 function select(item: string) {
@@ -309,6 +439,8 @@ function placeItem(slot: string) {
   tool = '';
   selected = item;
   render();
+  view?.effect(item, 'place');
+  tone(item === 'Rak' || item === 'SW1' ? 'rack' : 'seat', item);
 }
 
 function selectPort(item: string, port: string) {
@@ -327,6 +459,7 @@ function selectPort(item: string, port: string) {
   } else if (!cableEnd || (cableEnd.item === 'SW1') === (item === 'SW1')) {
     tool = 'cable';
     cableEnd = { item, port };
+    tone('plug', item);
     inform(`${item}/${port} dipilih. Pilih ujung kabel yang lain.`);
   } else {
     const pc = item === 'SW1' ? cableEnd.item : item;
@@ -334,6 +467,8 @@ function selectPort(item: string, port: string) {
     if (mutate(() => connect(lab, pc, switchPort), `${pc}/eth0 ↔ SW1/${switchPort} tersambung.`, true)) {
       cableEnd = undefined;
       selected = pc;
+      tone('plug', item);
+      queueMicrotask(() => view?.effect(item, 'plug', port));
     }
   }
   render();
@@ -351,6 +486,7 @@ function showCampus() {
 }
 
 function openLevel(level: Level) {
+  submittingPassed = false;
   if (level === 2 && !progress.unlocked) return;
   campus.close();
   selected = '';
@@ -400,6 +536,39 @@ app.addEventListener('click', event => {
   if (!control) return;
   const value = control.dataset.value ?? '';
   switch (control.dataset.action) {
+    case 'start':
+      try {
+        audio ??= new AudioContext();
+        effectsBus ??= audio.createGain();
+        effectsBus.connect(audio.destination);
+        void audio.resume().catch(() => {});
+      } catch {}
+      fullscreen();
+      setScreen('menu');
+      tone('menu');
+      break;
+    case 'practice':
+      if (hasSave) setScreen('rooms');
+      else { briefing = 1; setScreen('brief'); }
+      break;
+    case 'resume-save': enter(true); break;
+    case 'enter-room': enter(false); break;
+    case 'skip-cutscene': finishCutscene(); break;
+    case 'rooms': setScreen('rooms'); break;
+    case 'brief': briefing = value === '2' ? 2 : 1; setScreen('brief'); break;
+    case 'main-menu': setScreen('menu'); break;
+    case 'settings': returnScreen = screen; setScreen('settings'); break;
+    case 'back-settings': setScreen(returnScreen); break;
+    case 'fullscreen': fullscreen(); break;
+    case 'pause-menu': setScreen('pause'); break;
+    case 'resume': setScreen('game'); view?.resume(); break;
+    case 'save-menu': persist(); setScreen('menu'); break;
+    case 'drawer':
+      view?.pause();
+      drawer = drawer === 'inventory' && sideTab === value ? '' : 'inventory';
+      sideTab = value;
+      render();
+      break;
     case 'item': select(value); break;
     case 'tool': arm(value); break;
     case 'camera': view?.mode(Number(value) as CameraMode); break;
@@ -433,6 +602,8 @@ app.addEventListener('click', event => {
       mutate(() => { unplug(lab, value); return ''; }, `Kabel ${value} dilepas.`, true);
       cableEnd = undefined;
       render();
+      tone('unplug', value);
+      view?.effect(value, 'unplug', 'eth0');
       break;
     case 'undo': {
       const previous = histories[lab.level].pop();
@@ -454,6 +625,8 @@ app.addEventListener('click', event => {
       view?.pause();
       outputTab = value;
       collapsed = false;
+      drawer = 'output';
+      app.dataset.drawer = drawer;
       renderOutput();
       if (value === 'console') output.querySelector<HTMLInputElement>('#command')?.focus();
       break;
@@ -462,7 +635,11 @@ app.addEventListener('click', event => {
       checks = assess(lab);
       outputTab = 'results';
       collapsed = false;
+      drawer = 'output';
+      app.dataset.drawer = drawer;
       if (checks.every(row => row.ok)) {
+        if (!submittingPassed) tone('pass');
+        submittingPassed = true;
         if (!progress.completed.includes(lab.level)) progress.completed.push(lab.level);
         if (lab.level === 1) progress.unlocked = true;
         persist();
@@ -475,9 +652,13 @@ app.addEventListener('click', event => {
     case 'step': step(); break;
     case 'map': showCampus(); break;
     case 'close-map': campus.close(); break;
-    case 'level': openLevel(value === '2' ? 2 : 1); break;
+    case 'level':
+      briefing = value === '2' ? 2 : 1;
+      campus.close();
+      enter(false);
+      break;
     case 'report': downloadReport(); break;
-    case 'collapse': collapsed = !collapsed; renderOutput(); break;
+    case 'collapse': drawer = ''; app.dataset.drawer = ''; break;
   }
 });
 
@@ -500,17 +681,40 @@ function closeDevice() {
 
 document.addEventListener('keydown', event => {
   if (campus.open) return;
+  if (screen === 'cutscene' && event.key === 'Escape') { finishCutscene(); return; }
+  if (screen !== 'game') {
+    if (screen === 'start' && event.key === 'Enter' && event.target !== menu.querySelector('button')) menu.querySelector('button')?.click();
+    return;
+  }
   if (event.key === 'Escape') {
     if (pending || cableEnd || tool) cancel();
+    else if (drawer) { drawer = ''; app.dataset.drawer = ''; (document.activeElement as HTMLElement | null)?.blur(); }
     else if (selected || outputTab === 'console') closeDevice();
+    else setScreen('pause');
   }
   const target = event.target as HTMLElement | null;
   if (target?.closest('input, textarea, select, [contenteditable]') || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key.toLowerCase() === 'm' && !event.repeat) {
+    preferences.mute = !preferences.mute;
+    savePreferences();
+    inform(preferences.mute ? 'Suara dimatikan · M untuk menyalakan' : 'Suara dinyalakan · M untuk membisukan');
+    if (!preferences.mute) tone('menu');
+  }
   if (['1', '2', '3'].includes(event.key)) view?.mode(Number(event.key) as CameraMode);
 });
 
 app.addEventListener('input', event => {
   const element = event.target as HTMLTextAreaElement;
+  const input = event.target as HTMLInputElement;
+  switch (input.dataset.pref) {
+    case 'volume': preferences.volume = Number(input.value); break;
+    case 'effects': preferences.effects = Number(input.value); break;
+    case 'music': preferences.music = Number(input.value); break;
+    case 'shuffle': preferences.shuffle = input.checked; break;
+    case 'mute': preferences.mute = input.checked; break;
+    case 'reduced': preferences.reduced = input.checked; view?.reduceMotion(input.checked); break;
+  }
+  if (input.dataset.pref) savePreferences();
   if (element.id === 'report-note') {
     lab.note = element.value;
     persist();
@@ -533,7 +737,7 @@ app.addEventListener('submit', event => {
     if (result.ok) persist();
     if (JSON.stringify(lab.ports) !== initial) {
       examsStale();
-      view?.update(lab, selected, pending, rotation, tool === 'cable');
+      view?.update(lab, selected, pending, rotation, tool === 'cable', cableEnd);
     }
     renderInspector();
     renderOutput();
@@ -555,6 +759,11 @@ app.addEventListener('submit', event => {
 });
 
 render();
+setScreen('start');
+document.addEventListener('fullscreenchange', () => {
+  if (screen === 'game' && !document.fullscreenElement && document.pointerLockElement) setScreen('pause');
+  else if (screen !== 'game') setScreen(screen);
+});
 void createScene(document.querySelector('#viewport')!, {
   select,
   place: slot => {
@@ -564,9 +773,17 @@ void createScene(document.querySelector('#viewport')!, {
       renderInspector();
     }
   },
-  port: selectPort,
+  port: (item, port) => {
+    selectPort(item, port);
+    if (document.pointerLockElement) {
+      selected = '';
+      app.dataset.inspector = 'false';
+    }
+  },
   camera: mode => { camera = mode; renderControls(); },
   message: message => inform(message, true),
+  interrupted: () => { if (screen === 'game') setScreen('pause'); },
+  canWalk: () => screen === 'game' && !drawer && !campus.open,
   rotate,
   scroll: delta => {
     const items = [...inventory(lab).filter(id => !lab.placements[id]), ...(Object.keys(lab.cables).length < lab.pcs.length ? ['cable'] : [])];
@@ -581,13 +798,18 @@ void createScene(document.querySelector('#viewport')!, {
       unplug(lab, id);
       return '';
     }, isCable ? `Kabel ${id} dilepas.` : `${id} dikembalikan ke inventaris.`, true)) {
+      tone('unplug', id);
       if (!isCable && selected === id) selected = '';
       cableEnd = undefined;
       render();
+      if (isCable) view?.effect(id, 'unplug', 'eth0');
     }
   },
 }).then(scene => {
   view = scene;
+  scene.reduceMotion(preferences.reduced);
+  if (screen === 'cutscene') scene.intro(preferences.reduced ? 1750 : 4500);
+  else if (screen !== 'game') scene.menuCamera();
   document.querySelector('#scene-status')?.remove();
   render();
 }).catch(error => {

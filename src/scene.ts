@@ -10,7 +10,13 @@ const modelPath = (name: string) => models[`../docs/SIJA-NetLab-3D-Models/models
 
 export type CameraMode = 1 | 2 | 3;
 export type SceneView = {
-  update(lab: Lab, selection: string, pending: string, rotation: number, cable?: boolean): void;
+  update(lab: Lab, selection: string, pending: string, rotation: number, cable?: boolean, end?: { item: string; port: string }): void;
+  menuCamera(): void;
+  intro(duration: number): void;
+  resume(): void;
+  reduceMotion(value: boolean): void;
+  effect(item: string, kind: 'place' | 'plug' | 'unplug', port?: string): void;
+  soundPosition(item?: string): { pan: number; gain: number } | undefined;
   reset(): void;
   restart(): void;
   mode(mode: CameraMode): void;
@@ -25,6 +31,8 @@ export async function createScene(
     select(id: string): void; place(slot: string): void; port(device: string, port: string): void;
     remove(id: string, cable: boolean): void; scroll(step: number): void; rotate(): void;
     camera(mode: CameraMode): void; message(text: string): void;
+    interrupted(): void;
+    canWalk(): boolean;
   },
 ): Promise<SceneView> {
   const scene = new THREE.Scene();
@@ -44,6 +52,7 @@ export async function createScene(
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: null };
 
   function render() {
+    updateDraft();
     for (const { wall, axis } of cutawayWalls) wall.visible = cameraMode !== 3 || camera.position[axis] >= -3;
     renderer.render(scene, camera);
     positionLabels();
@@ -149,6 +158,34 @@ export async function createScene(
   const keys = new Set<string>();
   const aim = new THREE.Vector2();
   let locked = false;
+  let releasing = false;
+  let reduced = false;
+  let showcase = false;
+  let endpoint: { item: string; port: string } | undefined;
+  const draft = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x71f6d2, depthTest: false }));
+  draft.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(25 * 3), 3));
+  draft.frustumCulled = false;
+  scene.add(draft);
+  const connector = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.027, 0.07), new THREE.MeshStandardMaterial({ color: 0x99eedb }));
+  scene.add(connector);
+  const accent = connector.clone();
+  accent.visible = false;
+  scene.add(accent);
+  const display = new THREE.Group();
+  const displayTable = clone('lab-table');
+  const displaySwitch = clone('switch-8p');
+  const displayMonitor = clone('monitor');
+  displayTable.position.set(0, 0, -1.4);
+  displaySwitch.position.set(0.63, 0.78, 0.03);
+  displayMonitor.position.set(-0.36, 0.78, -0.14);
+  displayTable.add(displaySwitch, displayMonitor);
+  const statusLED = new THREE.Mesh(new THREE.SphereGeometry(0.009), new THREE.MeshBasicMaterial({ color: 0x72ffc8 }));
+  statusLED.position.set(0.015, 0.038, 0.105);
+  displaySwitch.add(statusLED);
+  display.add(displayTable);
+  scene.add(display);
+  display.visible = false;
+  let tween = 0;
   let workUntil = 0;
   let held: { target: Pick; started: number; start: THREE.Vector2 } | undefined;
   type Pick = { item: string; port: string; cable: boolean; distance: number };
@@ -210,7 +247,10 @@ export async function createScene(
     render();
   }
 
-  function update(lab: Lab, selection: string, pending: string, rotation: number, cable = false) {
+  function update(lab: Lab, selection: string, pending: string, rotation: number, cable = false, end?: { item: string; port: string }) {
+    endpoint = end;
+    ++tween;
+    accent.visible = false;
     selected = selection;
     activeItem = pending;
     cableTool = cable;
@@ -370,6 +410,62 @@ export async function createScene(
     aim.set((event.clientX - bounds.left) / bounds.width * 2 - 1, -(event.clientY - bounds.top) / bounds.height * 2 + 1);
   }
 
+  function updateDraft() {
+    const object = endpoint && objects.get(endpoint.item);
+    const start = object && origin(object, `PORT_${endpoint?.port}`);
+    draft.visible = connector.visible = Boolean(start && !showcase);
+    if (!start || showcase) return;
+    const cursorRay = new THREE.Raycaster();
+    cursorRay.setFromCamera(cameraMode === 3 ? aim : pointer, camera);
+    const picked = cursorRay.intersectObject(furniture, true).find(hit => hit.object.parent?.userData.portId);
+    const port = picked?.object.parent;
+    let device = port;
+    while (device && !device.userData.item) device = device.parent ?? undefined;
+    const item = device?.userData.item;
+    const portId = port?.userData.portId;
+    const free = item === 'SW1' ? !Object.values(cables).includes(portId) : item && !cables[item];
+    const eligible = picked && free && (item === 'SW1') !== (endpoint?.item === 'SW1')
+      && (cameraMode === 3 || picked.point.distanceTo(position.clone().add(new THREE.Vector3(0, 1.55, 0))) <= 3);
+    const end = eligible ? port!.getWorldPosition(new THREE.Vector3())
+      : cameraMode === 3 ? cursorRay.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.13), new THREE.Vector3())
+        ?? cursorRay.ray.at(4, new THREE.Vector3())
+        : cursorRay.ray.at(cameraMode === 2 ? 2.1 : 0.65, new THREE.Vector3());
+    const middle = start.clone().lerp(end, 0.5);
+    middle.y -= Math.min(0.42, start.distanceTo(end) * 0.22);
+    const curve = new THREE.QuadraticBezierCurve3(start, middle, end);
+    const vertices = draft.geometry.getAttribute('position');
+    curve.getPoints(24).forEach((point, i) => vertices.setXYZ(i, point.x, point.y, point.z));
+    vertices.needsUpdate = true;
+    connector.position.copy(end);
+    connector.lookAt(middle);
+    (connector.material as THREE.MeshStandardMaterial).emissive.setHex(eligible ? 0x4efebe : 0);
+  }
+
+  function effect(item: string, kind: 'place' | 'plug' | 'unplug', port?: string) {
+    if (reduced) return;
+    const object = objects.get(item);
+    if (!object) return;
+    const target = kind === 'place' ? object : accent;
+    const location = kind === 'place' ? object.position.clone() : origin(object, `PORT_${port}`);
+    if (!location) return;
+    const direction = kind === 'place' ? new THREE.Vector3(0, 0.14, 0)
+      : new THREE.Vector3(0, 0, item === 'SW1' ? 0.16 : -0.16).applyQuaternion(object.getWorldQuaternion(new THREE.Quaternion()));
+    if (kind !== 'place') { accent.visible = true; accent.position.copy(location); accent.lookAt(location.clone().add(direction)); }
+    workUntil = performance.now() + 500;
+    const id = ++tween;
+    let start: number | undefined;
+    const tick = (now: number) => {
+      if (id !== tween) return;
+      start ??= now;
+      const fraction = reduced ? 1 : Math.min((now - start) / (kind === 'place' ? 200 : 150), 1);
+      target.position.copy(location).addScaledVector(direction, kind === 'unplug' ? fraction : (1 - fraction) ** 2);
+      if (fraction < 1) requestAnimationFrame(tick);
+      else accent.visible = false;
+      render();
+    };
+    requestAnimationFrame(tick);
+  }
+
   function hit(): Pick | null {
     const closest = ray.intersectObject(furniture, true)[0];
     if (!closest || (cameraMode !== 3 && closest.point.distanceTo(position.clone().add(new THREE.Vector3(0, 1.55, 0))) > 3)) return null;
@@ -433,7 +529,47 @@ export async function createScene(
   function pause() {
     keys.clear();
     clearHold();
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    if (document.pointerLockElement === canvas) { releasing = true; document.exitPointerLock(); }
+  }
+
+  function resume() {
+    if (cameraMode !== 3 && actions.canWalk()) void canvas.requestPointerLock()?.catch(() => {});
+    else canvas.focus();
+  }
+
+  function menuCamera() {
+    pause();
+    showcase = true;
+    controls.enabled = false;
+    display.visible = true;
+    labelLayer.hidden = true;
+    furniture.visible = player.visible = false;
+    interior.visible = false;
+    camera.position.set(2.35, 1.85, 2);
+    camera.lookAt(0, 0.87, -1.35);
+    render();
+  }
+
+  function intro(duration: number) {
+    menuCamera();
+    if (reduced) return;
+    let start: number | undefined;
+    const track = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(2.6, 1.66, 2.3),
+      new THREE.Vector3(1.5, 1.54, 0.95),
+      new THREE.Vector3(0.25, 1.47, 0.15),
+    ]);
+    const focus = new THREE.Vector3(0, 0.9, -1.4);
+    const tick = (now: number) => {
+      if (!showcase) return;
+      start ??= now;
+      const progress = Math.min((now - start) / duration, 1);
+      camera.position.copy(track.getPointAt(progress));
+      camera.lookAt(focus);
+      render();
+      if (progress < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
 
   function updateCamera() {
@@ -463,6 +599,9 @@ export async function createScene(
 
   function mode(next: CameraMode) {
     pause();
+    showcase = false;
+    display.visible = false;
+    furniture.visible = true;
     cameraMode = next;
     host.dataset.camera = String(next);
     controls.enabled = next === 3;
@@ -492,6 +631,7 @@ export async function createScene(
   }
 
   document.addEventListener('keydown', event => {
+    if (showcase) return;
     if (editable(event.target) || (cameraMode !== 3 && !locked) || event.altKey || event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
     if (locked && ['w', 'a', 's', 'd'].includes(key)) {
@@ -511,12 +651,15 @@ export async function createScene(
   });
   document.addEventListener('keyup', event => keys.delete(event.key.toLowerCase()));
   document.addEventListener('pointerlockchange', () => {
+    const wasLocked = locked;
     locked = document.pointerLockElement === canvas && cameraMode !== 3;
     host.classList.toggle('mouse-locked', locked);
     if (!locked) {
       keys.clear();
       clearHold();
+      if (wasLocked && !releasing && cameraMode !== 3) actions.interrupted();
     }
+    releasing = false;
   });
   document.addEventListener('pointerlockerror', () => actions.message('Kontrol mouse tidak tersedia. Gunakan kamera 3 untuk menata lab.'));
   document.addEventListener('mousemove', event => {
@@ -541,11 +684,12 @@ export async function createScene(
     if (held && held.start.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) clearHold();
     setPointer(event);
     aimAtScene();
-    if (activeItem) render();
+    if (activeItem || endpoint) render();
   });
   canvas.addEventListener('pointerdown', event => {
+    if (showcase) return;
     if (cameraMode !== 3 && !locked) {
-      if (event.button === 0) void canvas.requestPointerLock();
+      if (event.button === 0) resume();
       return;
     }
     if (cameraMode === 3) setPointer(event);
@@ -576,6 +720,11 @@ export async function createScene(
     requestAnimationFrame(animate);
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
+    if (showcase) {
+      const visible = reduced || Math.floor(now / 730) % 2 === 0;
+      if (statusLED.visible !== visible) { statusLED.visible = visible; render(); }
+      return;
+    }
     let moved = false;
     if (locked && keys.size) {
       const strafe = Number(keys.has('d')) - Number(keys.has('a'));
@@ -622,6 +771,7 @@ export async function createScene(
   }
 
   function pulse(trace?: Trace) {
+    if (reduced) return;
     const id = ++pulseId;
     const path = trace?.pc && wireCurves.get(trace.pc);
     dot.visible = Boolean(path);
@@ -644,5 +794,16 @@ export async function createScene(
   size();
   restart();
   requestAnimationFrame(animate);
-  return { update, reset: () => mode(3), restart, mode, pause, focus, pulse };
+  canvas.tabIndex = 0;
+  return {
+    update, reset: () => mode(3), restart, mode, pause, focus, pulse, menuCamera, intro, resume, effect,
+    reduceMotion: value => { reduced = value; },
+    soundPosition: item => {
+      const object = item && objects.get(item);
+      if (!object) return;
+      const point = object.getWorldPosition(new THREE.Vector3());
+      const local = camera.worldToLocal(point);
+      return { pan: THREE.MathUtils.clamp(local.x / 3, -1, 1), gain: 1 / (1 + local.length() * 0.19) };
+    },
+  };
 }

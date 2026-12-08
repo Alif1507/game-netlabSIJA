@@ -193,3 +193,57 @@ dialog::backdrop { background: #060b14bf; backdrop-filter: blur(4px); }
   .output-head .tabs button { font-size: 11px; gap: 3px; padding-inline: 4px; }
   .output-head .tabs svg { width: 13px; }
 }
+
+/* The canvas is the stage; menus and tools share its fullscreen container. */
+#app { position: fixed; inset: 0; background: #0b1420; overflow: hidden; }
+#app:fullscreen { width: 100%; height: 100%; }
+#app > .top { display: none; }
+#app main, #app .workspace, #app .stage { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; margin: 0; display: block; }
+#app .stage { border: 0; border-radius: 0; background: #1b3044; }
+#app #viewport { position: absolute; inset: 0; height: auto; min-height: 0; }
+#app .stage-head { position: absolute; z-index: 2; top: 12px; right: 14px; min-height: 0; background: #0c1b2de8; border: 1px solid #395670; border-radius: 8px; padding: 4px; }
+#app .stage-head > span, #app .stage-foot { display: none; }
+#app .heading { position: absolute; z-index: 3; top: 12px; left: 14px; width: min(440px, calc(100% - 28px)); padding: 10px; background: #101b2be6; border-radius: 9px; display: block; }
+#app .heading h1 { font-size: 18px; }
+#app .heading p { font-size: 12px; }
+#app .heading-actions { justify-content: start; margin-top: 5px; }
+#app .heading-actions button, #app .quick-actions button { min-height: 26px; padding: 4px 7px; font-size: 11px; }
+#app .hotbar { position: absolute; z-index: 3; bottom: 12px; left: 50%; transform: translateX(-50%); background: #101c2de8; border: 1px solid #406079; border-radius: 9px; min-width: min(610px, 96vw); }
+#app .quick-actions { position: absolute; z-index: 3; bottom: 76px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; background: #0c1b2de8; padding: 3px 6px; border-radius: 7px; white-space: nowrap; }
+#app .inventory, #app .inspector, #app .output { position: absolute; z-index: 4; top: 145px; max-height: calc(100% - 260px); overflow: auto; display: none; }
+#app .inventory { left: 14px; width: min(252px, 45vw); }
+#app .inspector { right: 14px; top: 60px; max-height: calc(100% - 170px); width: min(252px, 46vw); }
+#app .output { top: auto; left: 50%; bottom: 114px; transform: translateX(-50%); width: min(730px, 94vw); }
+#app[data-drawer="inventory"] .inventory, #app[data-inspector="true"] .inspector, #app[data-drawer="output"] .output { display: block; }
+#app .notice { position: absolute; z-index: 4; left: 14px; bottom: 14px; max-width: 24%; pointer-events: none; text-shadow: 0 1px 4px #000, 0 1px 4px #000; }
+#app:not([data-screen="game"]) :is(.heading, .stage-head, .hotbar, .quick-actions, .inventory, .inspector, .output, .notice, .walk-hud) { display: none; }
+.game-menu { position: absolute; z-index: 8; inset: 0; display: grid; align-items: center; padding: clamp(20px, 7vw, 95px); background: linear-gradient(100deg, #081321f5, #09152585 53%, #0b182625); overflow: auto; }
+.game-menu[hidden] { display: none; }
+.schedule { width: min(425px, 100%); display: grid; align-content: start; gap: 12px; padding: clamp(18px, 4vw, 36px); border-radius: 15px; background: #102234ed; border: 1px solid #406079; box-shadow: 0 16px 60px #06101a8c; }
+.schedule h1 { font-size: clamp(28px, 5vw, 50px); letter-spacing: -.045em; line-height: 1.04; margin-bottom: 9px; }
+.schedule button { justify-content: flex-start; min-height: 42px; }
+.schedule .check-pref { display: flex; align-items: center; gap: 8px; }
+.schedule .check-pref input { min-height: 0; }
+@media (max-width: 720px) {
+  #app .stage-head { top: 125px; right: 8px; }
+  #app .quick-actions { bottom: 108px; }
+  #app .output { bottom: 145px; }
+  #app .inspector { top: 168px; max-height: calc(100% - 305px); }
+  #app .notice { bottom: 102px; max-width: 46%; }
+}
+
+#app[data-screen="cutscene"] .game-menu {
+  align-items: end;
+  padding: clamp(20px, 6vw, 80px);
+  background: linear-gradient(0deg, #06101be8, #08152622 55%, transparent);
+}
+#app[data-screen="cutscene"] .schedule {
+  width: min(540px, 100%);
+  padding: 0;
+  gap: 9px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+#app[data-screen="cutscene"] .schedule h1 { margin: 0; }
+#app[data-screen="cutscene"] .schedule button { justify-self: start; margin-top: 8px; background: #102234e8; }
