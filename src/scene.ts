@@ -22,6 +22,7 @@ export type SceneView = {
   mode(mode: CameraMode): void;
   pause(): void;
   focus(id: string): void;
+  inspect(id: string, port?: string): () => void;
   pulse(trace?: Trace): void;
 };
 
@@ -29,6 +30,7 @@ export async function createScene(
   host: HTMLElement,
   actions: {
     select(id: string): void; place(slot: string): void; port(device: string, port: string): void;
+    inspect(id: string, port?: string): void;
     remove(id: string, cable: boolean): void; scroll(step: number): void; rotate(): void;
     camera(mode: CameraMode): void; message(text: string): void;
     interrupted(): void;
@@ -229,15 +231,17 @@ export async function createScene(
     return object.getObjectByName(name)?.getWorldPosition(new THREE.Vector3());
   }
 
-  function focus(id: string) {
+  function focus(id: string, selectedPort?: string) {
     const object = objects.get(id);
     if (!object) return;
-    const port = id === 'SW1' ? 'PORT_p4' : 'PORT_eth0';
-    const anchor = origin(object, port) ?? object.getWorldPosition(new THREE.Vector3());
+    const monitor = id.startsWith('PC') && !selectedPort ? object.parent?.getObjectByName('desktop-monitor') : undefined;
+    const port = selectedPort ? `PORT_${selectedPort}` : id === 'SW1' ? 'PORT_p4' : 'PORT_eth0';
+    const anchor = monitor ? monitor.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.17, 0))
+      : origin(object, port) ?? object.getWorldPosition(new THREE.Vector3());
     const isDevice = Boolean(object.getObjectByName(port));
     controls.target.copy(anchor);
     if (isDevice) {
-      const direction = new THREE.Vector3(id === 'SW1' ? 0.04 : 0.22, 0.15, id === 'SW1' ? 0.66 : -0.67);
+      const direction = monitor ? new THREE.Vector3(0, 0.04, 0.42) : new THREE.Vector3(id === 'SW1' ? 0.04 : 0.22, 0.15, id === 'SW1' ? 0.66 : -0.67);
       direction.applyQuaternion(object.getWorldQuaternion(new THREE.Quaternion()));
       camera.position.copy(anchor).add(direction);
     } else {
@@ -245,6 +249,26 @@ export async function createScene(
     }
     controls.update();
     render();
+  }
+
+  let inspecting = false;
+  function inspect(id: string, port?: string) {
+    pause();
+    inspecting = true;
+    const previous = camera.position.clone();
+    const orientation = camera.quaternion.clone();
+    const orbit = controls.target.clone();
+    controls.enabled = false;
+    focus(id, port);
+    return () => {
+      inspecting = false;
+      camera.position.copy(previous);
+      camera.quaternion.copy(orientation);
+      controls.target.copy(orbit);
+      controls.enabled = cameraMode === 3;
+      if (cameraMode === 3) controls.update();
+      render();
+    };
   }
 
   function update(lab: Lab, selection: string, pending: string, rotation: number, cable = false, end?: { item: string; port: string }) {
@@ -309,6 +333,7 @@ export async function createScene(
         device.position.set(0.32, 0, 0.02);
         for (const [name, x, z] of [['monitor', -0.11, -0.14], ['keyboard', -0.1, 0.16], ['mouse', 0.16, 0.17]] as const) {
           const peripheral = clone(name);
+          if (name === 'monitor') peripheral.name = 'desktop-monitor';
           peripheral.position.set(x, 0, z);
           assembly.add(peripheral);
         }
@@ -359,7 +384,7 @@ export async function createScene(
     for (const [id, object] of objects) {
       const point = object.getWorldPosition(new THREE.Vector3());
       point.y += id.startsWith('Meja') ? 0.53 : id === 'Rak' ? 0.43 : id === 'SW1' ? 0.17 : 0.42;
-      label(id, point, () => actions.select(id), id === selection ? 'selected' : '');
+      label(id, point, () => cableTool ? actions.select(id) : actions.inspect(id), id === selection ? 'selected' : '');
     }
     colliders = [...objects.entries()].filter(([id]) => id.startsWith('Meja') || id === 'Rak')
       .map(([, object]) => new THREE.Box3().setFromObject(object));
@@ -510,7 +535,7 @@ export async function createScene(
     const name = picked ? picked.cable ? `Kabel ${picked.item}` : picked.port ? `${picked.item}/${picked.port}` : picked.item : '';
     aimText.textContent = activeItem ? slot ? `✓ ${activeItem} · Klik kanan untuk pasang` : `${activeItem} · Bidik slot kosong dalam jangkauan`
       : cableTool ? picked?.port ? `${name} · Klik kanan untuk sambung` : 'Kabel Ethernet · Bidik port'
-      : name ? `${name} · E untuk periksa` : '';
+      : name ? `E · Periksa ${name}` : '';
     return picked;
   }
 
@@ -645,7 +670,7 @@ export async function createScene(
       if (picked && !picked.cable) {
         pause();
         workUntil = performance.now() + 650;
-        actions.select(picked.item);
+        actions.inspect(picked.item, picked.port);
       }
     }
   });
@@ -709,10 +734,15 @@ export async function createScene(
     if (cameraMode === 3) {
       const picked = aimAtScene();
       if (picked) {
-        actions.select(picked.item);
-        focus(picked.item);
+        actions.inspect(picked.item, picked.port);
       }
     }
+  });
+  canvas.addEventListener('pointerup', event => {
+    if (cameraMode !== 3 || event.button !== 0 || !held || cableTool || activeItem || inspecting) return;
+    if (performance.now() - held.started > 280 || held.start.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
+    const picked = aimAtScene();
+    if (picked && !picked.cable) actions.inspect(picked.item, picked.port);
   });
 
   let lastTime = 0;
@@ -720,6 +750,7 @@ export async function createScene(
     requestAnimationFrame(animate);
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
+    if (inspecting) return;
     if (showcase) {
       const visible = reduced || Math.floor(now / 730) % 2 === 0;
       if (statusLED.visible !== visible) { statusLED.visible = visible; render(); }
@@ -796,7 +827,7 @@ export async function createScene(
   requestAnimationFrame(animate);
   canvas.tabIndex = 0;
   return {
-    update, reset: () => mode(3), restart, mode, pause, focus, pulse, menuCamera, intro, resume, effect,
+    update, reset: () => mode(3), restart, mode, pause, focus, inspect, pulse, menuCamera, intro, resume, effect,
     reduceMotion: value => { reduced = value; },
     soundPosition: item => {
       const object = item && objects.get(item);

@@ -1,6 +1,6 @@
 export type Level = 1 | 2;
 export type Placement = { slot: string; rotation: number };
-export type PC = { id: string; expected: string; vlan: number; ip: string; prefix: number; power: boolean };
+export type PC = { id: string; expected: string; vlan: number; ip: string; prefix: number; power: boolean; gateway?: string };
 export type Probe = { ok: boolean; events: Trace[] };
 export type Trace = { text: string; pc?: string; reverse?: boolean };
 export type Check = { label: string; ok: boolean; detail: string };
@@ -106,12 +106,22 @@ function address(ip: string) {
   return octets.reduce((value, octet) => value * 256 + octet, 0);
 }
 
-export function configure(lab: Lab, id: string, ip: string, prefix: number): string {
+export function configure(lab: Lab, id: string, ip: string, prefix: number, gateway?: string): string {
   const pc = lab.pcs.find(item => item.id === id);
   if (!pc || !lab.placements[id]) return 'Pasang PC terlebih dahulu.';
-  if (address(ip) === null || !Number.isInteger(prefix) || prefix < 1 || prefix > 32) return 'Masukkan IPv4 yang valid dan prefix antara 1 dan 32.';
+  if (address(ip) === null) return 'Alamat IPv4 tidak valid.';
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return 'Prefix IPv4 harus 0–32.';
+  if (gateway && address(gateway) === null) return 'Default gateway harus berupa alamat IPv4 yang valid.';
   pc.ip = ip;
   pc.prefix = prefix;
+  if (gateway !== undefined) pc.gateway = gateway;
+  return '';
+}
+
+export function accessVlan(lab: Lab, port: string, vlan: number) {
+  if (!lab.ports[port]) return 'Port tidak tersedia.';
+  if (!lab.vlans[vlan]) return 'VLAN belum dibuat.';
+  lab.ports[port].vlan = vlan;
   return '';
 }
 
@@ -246,8 +256,8 @@ export function cli(lab: Lab, input: string): { ok: boolean; output: string } {
     state.port = port[1];
     state.mode = 'port';
   } else if (state.mode === 'port' && access) {
-    if (!lab.vlans[Number(access[1])]) return error('VLAN belum dibuat. Buat VLAN dari mode konfigurasi.');
-    lab.ports[state.port].vlan = Number(access[1]);
+    const problem = accessVlan(lab, state.port, Number(access[1]));
+    if (problem) return error(problem);
   } else if (state.mode === 'port' && normalized === 'switchport mode access') return ok();
   else if (state.mode === 'port' && ['shutdown', 'no shutdown'].includes(normalized)) lab.ports[state.port].enabled = normalized === 'no shutdown';
   else return error(`Perintah tidak valid dalam mode ini. Pilihan: ${help[state.mode]}.`);

@@ -1,7 +1,7 @@
 import './style.css';
 import { Soundtrack } from './soundtrack.ts';
 import { createScene, type CameraMode, type SceneView } from './scene.ts';
-import { assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
+import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
 import { load, save, type Save } from './storage.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -15,6 +15,14 @@ let selected = '';
 let pending = '';
 let rotation = 0;
 let camera: CameraMode = 1;
+let device = '';
+let deviceTab = '';
+let devicePort = 'p1';
+let restoreCamera: (() => void) | undefined;
+let deviceError = '';
+let invalidField = '';
+let addressDraft: { ip: string; prefix: string; gateway: string } | undefined;
+const sessions = new Map<string, { lines: string[]; trace: Trace[]; index: number }>();
 let screen = 'start';
 let returnScreen = 'menu';
 let briefing: Level = 1;
@@ -101,6 +109,11 @@ const controlsHelp = document.querySelector<HTMLElement>('#controls-help')!;
 const menu = document.createElement('section');
 menu.className = 'game-menu';
 app.append(menu);
+const deviceScreen = document.createElement('dialog');
+deviceScreen.className = 'device-screen';
+deviceScreen.setAttribute('aria-label', 'Layar perangkat');
+app.append(deviceScreen);
+deviceScreen.addEventListener('cancel', event => { event.preventDefault(); closeInspection(); });
 const quick = document.createElement('nav');
 quick.className = 'quick-actions';
 quick.innerHTML = button('drawer', 'Inventaris', 'inventory') + button('drawer', 'Modul', 'module')
@@ -330,9 +343,92 @@ function renderInspector() {
       <p>${lab.level === 1 ? 'Mulai dengan memilih meja dari inventaris. Pasang perangkat, lalu sambungkan port Ethernet.' : 'Pilih item dari inventaris atau klik perangkat di ruangan.'}</p></div>`;
   }
   if (selected && !pending && lab.placements[selected] && (pc || selected === 'SW1')) {
-    body += button('move', 'Pindahkan perangkat', selected, 'class="outline full"');
+    body += button('inspect-device', pc ? 'Buka desktop' : 'Periksa panel depan', selected, 'class="outline full"')
+      + button('move', 'Pindahkan perangkat', selected, 'class="outline full"');
   }
   inspector.innerHTML = `<div class="panel-title">${icon('target')} Inspektur${selected ? button('close-device', 'Tutup', '', 'class="outline close-device"') : ''}</div><div class="panel-content">${endpointInfo}${body}</div>`;
+}
+
+function terminalSession() {
+  const key = `${lab.level}/${device}`;
+  if (!sessions.has(key)) sessions.set(key, { lines: [], trace: [], index: 0 });
+  return sessions.get(key)!;
+}
+
+function renderDevice() {
+  if (!device) return;
+  const pc = lab.pcs.find(p => p.id === device);
+  const powered = pc ? pc.power : lab.switchPower;
+  const session = terminalSession();
+  const form = (id: string, promptText: string, lines: string[]) => `<div class="console">
+    <pre aria-live="polite">${html(lines.slice(-80).join('\n') || 'Ketik ? untuk bantuan.')}</pre>
+    <form id="${id}"><label for="device-command">${html(promptText)}</label>
+    <input id="device-command" name="command" autocomplete="off" spellcheck="false" required ${powered ? '' : 'disabled'}><button class="outline" ${powered ? '' : 'disabled'}>Kirim</button></form></div>`;
+  let content = '';
+  if (pc) {
+    const status = !powered ? 'Daya mati' : !lab.cables[pc.id] ? 'Kabel terlepas' : link(lab, pc.id) ? 'Link up' : 'Link down';
+    const mac = adapterMac(pc.id);
+    const values = addressDraft ?? { ip: pc.ip, prefix: String(pc.prefix), gateway: pc.gateway ?? '' };
+    const field = (name: keyof typeof values, label: string) => `<label>${label}<input name="${name}" value="${html(values[name])}" aria-invalid="${invalidField === name}"></label>`;
+    content = `<p>eth0 · MAC ${mac} · ${status}</p>`;
+    if (deviceTab === 'ethernet') content += `<form id="ethernet-form" class="device-form" novalidate><fieldset ${powered ? '' : 'disabled'}>
+      ${field('ip', 'Alamat IPv4')}${field('prefix', 'Prefix IPv4')}${field('gateway', 'Default gateway')}
+      <button class="primary">Terapkan</button></fieldset></form>`;
+    if (deviceTab === 'terminal') content += form('pc-terminal', `${pc.id}>`, session.lines)
+      + (session.trace.length ? button('device-tab', 'Lihat perjalanan paket', 'trace', 'class="outline"') : '');
+    if (deviceTab === 'trace') content += `<ol class="device-trace">${session.trace.slice(0, session.index).map(event => `<li>${html(event.text)}</li>`).join('')}</ol>`
+      + button('device-step', 'Langkah berikutnya', '', `class="outline" ${session.index >= session.trace.length ? 'disabled' : ''}`);
+  } else {
+    const peer = lab.pcs.find(p => lab.cables[p.id] === devicePort);
+    const port = lab.ports[devicePort];
+    content = `<p>Switch Ethernet · 8 port · ${powered ? 'Daya aktif' : 'Daya mati'}</p>`;
+    if (deviceTab === 'port') {
+      content += `<div class="switch-face" aria-label="Panel depan SW1">${portIds.map(id => {
+        const attached = lab.pcs.find(p => lab.cables[p.id] === id);
+        const up = attached && link(lab, attached.id);
+        return button('socket', `<i class="${up ? 'lit' : ''}"></i><strong>${id}</strong><small>${up ? 'Up' : 'Down'}</small>`, id, `aria-pressed="${id === devicePort}"`);
+      }).join('')}</div>
+      <h3>SW1/${devicePort}</h3><p>Ujung kabel: ${peer ? peer.id + '/eth0' : 'Kosong'} · Admin: ${port.enabled ? 'Aktif' : 'Nonaktif'} · Link: ${peer && link(lab, peer.id) ? 'Up' : 'Down'} · Mode: Access</p>
+      <form id="access-form" class="device-form"><fieldset ${powered ? '' : 'disabled'}>
+      <label>Access VLAN<select name="vlan">${Object.entries(lab.vlans).map(([id, name]) => `<option value="${id}" ${Number(id) === port.vlan ? 'selected' : ''}>${id} · ${html(name)}</option>`).join('')}</select></label>
+      <button class="primary">Terapkan</button></fieldset></form>`;
+    }
+    if (deviceTab === 'vlan') content += `<table class="vlan-table"><thead><tr><th>ID</th><th>Nama</th><th>Anggota</th></tr></thead><tbody>${Object.entries(lab.vlans).map(([id, name]) =>
+      `<tr><td>${id}</td><td>${html(name)}</td><td>${portIds.filter(p => lab.ports[p].vlan === Number(id)).join(', ') || '—'}</td></tr>`).join('')}</tbody></table>`;
+    if (deviceTab === 'console') content += form('switch-terminal', prompt(lab), logs[lab.level]);
+  }
+  const tabs = pc ? [['ethernet', 'Pengaturan Ethernet'], ['terminal', 'Terminal']] : [['port', 'Port'], ['vlan', 'VLAN'], ['console', 'Konsol']];
+  deviceScreen.innerHTML = `<header><h2>${device}</h2>${button('back-lab', 'Kembali ke lab', '', 'class="outline"')}</header>
+    <nav>${tabs.map(([id, title]) => button('device-tab', title, id, `class="outline" aria-pressed="${deviceTab === id}"`)).join('')}</nav>
+    <section>${content}${deviceError ? `<p class="device-error" role="alert">${html(deviceError)}</p>` : ''}</section>`;
+  const pre = deviceScreen.querySelector('pre');
+  if (pre) pre.scrollTop = pre.scrollHeight;
+}
+
+function adapterMac(id: string) {
+  const bytes = [...id].map(char => char.charCodeAt(0).toString(16).padStart(2, '0'));
+  return ['02', ...bytes].join(':');
+}
+
+function inspect(item: string, port?: string) {
+  if (!lab.placements[item] || (item !== 'SW1' && !lab.pcs.some(pc => pc.id === item))) return select(item);
+  view?.pause();
+  device = item;
+  devicePort = port && portIds.includes(port) ? port : 'p1';
+  deviceTab = item === 'SW1' ? 'port' : 'ethernet';
+  deviceError = invalidField = '';
+  addressDraft = undefined;
+  restoreCamera = view?.inspect(item, port);
+  renderDevice();
+  if (!deviceScreen.open) deviceScreen.showModal();
+}
+
+function closeInspection() {
+  deviceScreen.close();
+  device = '';
+  restoreCamera?.();
+  restoreCamera = undefined;
+  render();
 }
 
 function renderOutput() {
@@ -536,6 +632,18 @@ app.addEventListener('click', event => {
   if (!control) return;
   const value = control.dataset.value ?? '';
   switch (control.dataset.action) {
+    case 'inspect-device': inspect(value); break;
+    case 'back-lab': closeInspection(); break;
+    case 'device-tab':
+      deviceTab = value;
+      deviceError = invalidField = '';
+      addressDraft = undefined;
+      if (value === 'trace') terminalSession().index = 1;
+      renderDevice();
+      if (value === 'console' || value === 'terminal') deviceScreen.querySelector<HTMLInputElement>('#device-command')?.focus();
+      break;
+    case 'socket': devicePort = value; renderDevice(); deviceScreen.querySelector<HTMLElement>('[aria-pressed="true"][data-action="socket"]')?.focus(); break;
+    case 'device-step': terminalSession().index++; renderDevice(); break;
     case 'start':
       try {
         audio ??= new AudioContext();
@@ -648,7 +756,7 @@ app.addEventListener('click', event => {
       output.scrollIntoView({ block: 'nearest' });
       break;
     case 'denah': view?.reset(); break;
-    case 'focus': view?.mode(3); view?.focus(value); break;
+    case 'focus': inspect(value); break;
     case 'step': step(); break;
     case 'map': showCampus(); break;
     case 'close-map': campus.close(); break;
@@ -680,6 +788,15 @@ function closeDevice() {
 }
 
 document.addEventListener('keydown', event => {
+  if (deviceScreen.open) {
+    const start = (event.target as HTMLElement).closest('[data-action="socket"]');
+    if (start && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault();
+      const index = portIds.indexOf(devicePort);
+      deviceScreen.querySelector<HTMLButtonElement>(`[data-value="${portIds[(index + (event.key === 'ArrowRight' ? 1 : 7)) % 8]}"]`)?.click();
+    }
+    return;
+  }
   if (campus.open) return;
   if (screen === 'cutscene' && event.key === 'Escape') { finishCutscene(); return; }
   if (screen !== 'game') {
@@ -725,7 +842,55 @@ app.addEventListener('submit', event => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
   const fields = new FormData(form);
-  if (form.id === 'ip-form') {
+  if (form.id === 'ethernet-form') {
+    const pc = lab.pcs.find(p => p.id === device && p.power);
+    if (!pc) return;
+    const ip = String(fields.get('ip')).trim();
+    const prefix = String(fields.get('prefix')).trim();
+    const gateway = String(fields.get('gateway')).trim();
+    deviceError = configure(lab, pc.id, ip, prefix === '' ? NaN : Number(prefix), gateway);
+    invalidField = deviceError.startsWith('Alamat') ? 'ip' : deviceError.startsWith('Prefix') ? 'prefix' : deviceError ? 'gateway' : '';
+    addressDraft = deviceError ? { ip, prefix, gateway } : undefined;
+    if (!deviceError) { examsStale(); persist(); }
+    renderDevice();
+    deviceScreen.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
+  } else if (form.id === 'access-form') {
+    if (!lab.switchPower) return;
+    deviceError = accessVlan(lab, devicePort, Number(fields.get('vlan')));
+    if (!deviceError) { examsStale(); persist(); }
+    renderDevice();
+  } else if (form.id === 'switch-terminal') {
+    const command = String(fields.get('command')).trim();
+    if (!command || !lab.switchPower) return;
+    const before = prompt(lab);
+    const result = cli(lab, command);
+    logs[lab.level].push(`${before} ${command}${result.output ? '\n' + result.output : ''}`);
+    if (result.ok) { examsStale(); persist(); }
+    renderDevice();
+    deviceScreen.querySelector<HTMLInputElement>('#device-command')?.focus();
+  } else if (form.id === 'pc-terminal') {
+    const pc = lab.pcs.find(p => p.id === device && p.power);
+    const command = String(fields.get('command')).trim();
+    if (!pc || !command) return;
+    const session = terminalSession();
+    const targetAddress = /^ping\s+(\S+)$/i.exec(command)?.[1];
+    let response = 'Perintah tersedia: ipconfig, ping <alamat IPv4>.';
+    if (/^ipconfig$/i.test(command)) response = `eth0 · ${adapterMac(pc.id)}\nIPv4: ${pc.ip || '—'}/${pc.prefix}\nGateway: ${pc.gateway || '—'}\n${!lab.cables[pc.id] ? 'Kabel terlepas' : link(lab, pc.id) ? 'Link up' : 'Link down'}`;
+    if (targetAddress) {
+      const target = lab.pcs.find(p => p.ip === targetAddress);
+      const probe = target ? ping(lab, pc.id, target.id) : { ok: false, events: [{ text: `Alamat ${targetAddress} tidak ditemukan di lab.` }] };
+      session.trace = probe.events;
+      session.index = 1;
+      const summary = probe.events.at(-1)!.text;
+      response = [1, 2, 3, 4].map(attempt => `${attempt}: ${summary}`).join('\n')
+        + `\nDikirim: 4 · Diterima: ${probe.ok ? 4 : 0}`;
+      (lab.probes ??= []).push(`${pc.id} → ${targetAddress} · ${summary}`);
+      persist();
+    }
+    session.lines.push(`${pc.id}> ${command}\n${response}`);
+    renderDevice();
+    deviceScreen.querySelector<HTMLInputElement>('#device-command')?.focus();
+  } else if (form.id === 'ip-form') {
     if (mutate(() => configure(lab, selected, String(fields.get('ip')).trim(), Number(fields.get('prefix'))), `IPv4 ${selected} disimpan.`)) render();
   } else if (form.id === 'cli-form') {
     const command = String(fields.get('command')).trim();
@@ -766,6 +931,7 @@ document.addEventListener('fullscreenchange', () => {
 });
 void createScene(document.querySelector('#viewport')!, {
   select,
+  inspect,
   place: slot => {
     placeItem(slot);
     if (document.querySelector('#viewport.mouse-locked') && !pending) {

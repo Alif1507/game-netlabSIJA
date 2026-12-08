@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, removeItem } from '../src/lab.ts';
+import { accessVlan, createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, removeItem } from '../src/lab.ts';
 
 function fixture(level: 1 | 2) {
   const lab = createLab(level);
@@ -15,6 +15,26 @@ function fixture(level: 1 | 2) {
   });
   return lab;
 }
+
+test('device panel VLAN updates the same port used by CLI and ping', () => {
+  const lab = fixture(2);
+  for (const command of ['enable', 'configure terminal', 'vlan 20', 'exit', 'interface p6', 'switchport access vlan 20']) cli(lab, command);
+  assert.equal(ping(lab, 'PC-S2', 'PC-S1').ok, false);
+  assert.ok(accessVlan(lab, 'p5', 29));
+  assert.equal(accessVlan(lab, 'p5', 20), '');
+  assert.match(cli(lab, 'show vlan brief').output, /20\s+VLAN20\s+p5, p6/);
+  assert.equal(ping(lab, 'PC-S2', 'PC-S1').ok, true);
+});
+
+test('Ethernet form validates gateway and prefix without discarding the active configuration', () => {
+  const lab = fixture(1);
+  assert.equal(configure(lab, 'PC-01', '192.168.1.11', 0, '192.168.1.1'), '');
+  assert.match(configure(lab, 'PC-01', '192.168.1.12', 24, 'invalid'), /gateway/);
+  assert.match(configure(lab, 'PC-01', '192.168.1.12', 33, ''), /Prefix/);
+  assert.equal(lab.pcs[0].gateway, '192.168.1.1');
+  assert.equal(lab.pcs[0].ip, '192.168.1.11');
+  assert.equal(lab.pcs[0].prefix, 0);
+});
 
 test('Level 1 requires placement, links, and IPv4 and recovers after reconnecting', () => {
   const lab = fixture(1);
