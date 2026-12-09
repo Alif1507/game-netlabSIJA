@@ -206,6 +206,10 @@ dialog::backdrop { background: #060b14bf; backdrop-filter: blur(4px); }
 #app .heading { position: absolute; z-index: 3; top: 12px; left: 14px; width: min(440px, calc(100% - 28px)); padding: 10px; background: #101b2be6; border-radius: 9px; display: block; }
 #app .heading h1 { font-size: 18px; }
 #app .heading p { font-size: 12px; }
+#app .heading .hint-banner {
+  margin-top: 7px; padding: 6px 8px; border-radius: 7px; background: #14333a; border: 1px solid #35766c; color: #ccf7ea; font-size: 11.5px; line-height: 1.45;
+}
+#app .heading .hint-banner strong { color: var(--accent); }
 #app .heading-actions { justify-content: start; margin-top: 5px; }
 #app .heading-actions button, #app .quick-actions button { min-height: 26px; padding: 4px 7px; font-size: 11px; }
 #app .hotbar { position: absolute; z-index: 3; bottom: 12px; left: 50%; transform: translateX(-50%); background: #101c2de8; border: 1px solid #406079; border-radius: 9px; min-width: min(610px, 96vw); }
@@ -342,7 +346,8 @@ dialog::backdrop { background: #060b14bf; backdrop-filter: blur(4px); }
 #app[data-touch="true"] button:not(.scene-tag) { min-height: 40px; }
 #app[data-touch="true"] .scene-tag { min-height: 32px; padding: 5px 10px; font-size: 12px; }
 #app[data-touch="true"] .heading { width: min(320px, 40%); padding: 8px 10px; top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); }
-#app[data-touch="true"] .heading :is(.breadcrumb, p) { display: none; }
+#app[data-touch="true"] .heading :is(.breadcrumb, p:not(.hint-banner)) { display: none; }
+#app[data-touch="true"] .heading .hint-banner { margin-top: 4px; padding: 4px 7px; font-size: 11px; }
 #app[data-touch="true"] .heading h1 { font-size: 15px; margin: 0 0 4px; }
 #app[data-touch="true"] .heading-actions button, #app[data-touch="true"] .quick-actions button { min-height: 40px; padding: 6px 10px; font-size: 12px; }
 #app[data-touch="true"] .stage-head { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); }

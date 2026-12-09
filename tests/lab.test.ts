@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { accessVlan, createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, removeItem } from '../src/lab.ts';
+import { accessVlan, createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, nextHint, removeItem } from '../src/lab.ts';
 
 function fixture(level: 1 | 2) {
   const lab = createLab(level);
@@ -81,4 +81,25 @@ test('occupancy, rotations, and IPv4 validation preserve existing valid state', 
   assert.equal(lab.pcs[0].ip, lab.pcs[0].expected);
   assert.equal(place(lab, 'Meja 1', 'floor-3', 90), '');
   assert.equal(lab.placements['PC-G1'].slot, 'desk-1');
+});
+
+test('gameplay hints progress through placement, cabling, IP, VLAN, and testing', () => {
+  const fresh = createLab(1);
+  assert.match(nextHint(fresh), /Meja 1/);
+  place(fresh, 'Meja 1', 'floor-1');
+  assert.match(nextHint(fresh), /Rak/);
+  place(fresh, 'Rak', 'wall-1');
+  assert.match(nextHint(fresh), /SW1/);
+  place(fresh, 'SW1', 'rack-1');
+  assert.match(nextHint(fresh), /PC-01/);
+
+  const ready = fixture(2);
+  assert.match(nextHint(ready), /VLAN 10/);
+  cli(ready, 'enable');
+  cli(ready, 'configure terminal');
+  cli(ready, 'vlan 10');
+  cli(ready, 'exit');
+  cli(ready, 'vlan 20');
+  cli(ready, 'exit');
+  assert.match(nextHint(ready), /SW1\/p8/);
 });

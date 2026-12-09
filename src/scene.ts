@@ -139,16 +139,21 @@ export async function createScene(
   const wireCurves = new Map<string, THREE.Curve<THREE.Vector3>>();
   const dynamicMeshes: THREE.Mesh[] = [];
   const markerGeometry = new THREE.BoxGeometry(1, 1, 1);
-  const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({ color: 0x69f0cf, transparent: true, opacity: 0.18, depthWrite: false }));
+  const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({ color: 0x8dffdf, transparent: true, opacity: 0.38, depthWrite: false }));
   marker.visible = false;
   scene.add(marker);
-  const ghostMaterial = new THREE.MeshBasicMaterial({ color: 0x75e1c2, transparent: true, opacity: 0.28, depthWrite: false });
+  const slotGroup = new THREE.Group();
+  scene.add(slotGroup);
+  const slotOutlines: THREE.LineBasicMaterial[] = [];
+  const slotPads = new Map<string, { pad: THREE.Mesh; fill: THREE.MeshBasicMaterial; line: THREE.LineBasicMaterial }>();
+  const ghostMaterial = new THREE.MeshBasicMaterial({ color: 0x75e1c2, transparent: true, opacity: 0.56, depthWrite: false });
+  const ghostEdgeMaterial = new THREE.LineBasicMaterial({ color: 0xb8fff0, transparent: true, opacity: 0.9, depthTest: false });
   let ghost: THREE.Object3D | undefined;
   const dot = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffe2a2 }));
   dot.visible = false;
   scene.add(dot);
   let currentSlot = '';
-  let targets = new Map<string, { point: THREE.Vector3; dimensions: THREE.Vector3 }>();
+  let targets = new Map<string, { point: THREE.Vector3; dimensions: THREE.Vector3; rotation: number }>();
   let pulseId = 0;
   let pointerDown = new THREE.Vector2();
   const ray = new THREE.Raycaster();
@@ -298,12 +303,21 @@ export async function createScene(
     cables = lab.cables;
     cablesLeft = Math.max(0, lab.pcs.length - Object.keys(lab.cables).length);
     itemRotation = rotation;
-    if (ghost) scene.remove(ghost);
+    if (ghost) {
+      ghost.traverse(node => { if (node instanceof THREE.LineSegments) node.geometry.dispose(); });
+      scene.remove(ghost);
+    }
     ghost = undefined;
     if (pending) {
       const model = pending.startsWith('Meja') ? 'lab-table' : pending === 'Rak' ? 'wall-rack' : pending === 'SW1' ? 'switch-8p' : 'pc-tower';
       ghost = clone(model);
-      ghost.traverse(node => { if (node instanceof THREE.Mesh) node.material = ghostMaterial; });
+      ghost.traverse(node => {
+        if (node instanceof THREE.Mesh) {
+          node.material = ghostMaterial;
+          const edges = new THREE.LineSegments(new THREE.EdgesGeometry(node.geometry, 28), ghostEdgeMaterial);
+          node.add(edges);
+        }
+      });
       ghost.visible = false;
       scene.add(ghost);
     }
@@ -312,6 +326,18 @@ export async function createScene(
     marker.visible = false;
     currentSlot = '';
     targets = new Map();
+    for (const child of slotGroup.children) {
+      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+        child.geometry?.dispose();
+      }
+    }
+    for (const { fill, line } of slotPads.values()) {
+      fill.dispose();
+      line.dispose();
+    }
+    slotPads.clear();
+    slotOutlines.length = 0;
+    slotGroup.clear();
     objects.clear();
     wireCurves.clear();
     for (const mesh of dynamicMeshes.splice(0)) {
@@ -420,8 +446,19 @@ export async function createScene(
             : slot.id.startsWith('desk') ? desk && origin(desk, `SLOT_station_${(index - 1) % 2 + 1}`)
               : rack && origin(rack, `SLOT_rack_${index}`);
         if (!point) continue;
-        const dimensions = floor ? new THREE.Vector3(2.2, 0.035, 0.78) : wall ? new THREE.Vector3(0.7, 0.5, 0.05) : new THREE.Vector3(0.32, 0.038, 0.2);
-        targets.set(slot.id, { point, dimensions });
+        const dimensions = floor ? new THREE.Vector3(2.2, 0.04, 0.78) : wall ? new THREE.Vector3(0.7, 0.5, 0.06) : new THREE.Vector3(0.38, 0.05, 0.28);
+        const slotRotation = floor ? THREE.MathUtils.degToRad(rotation) : desk ? desk.rotation.y : 0;
+        targets.set(slot.id, { point, dimensions, rotation: slotRotation });
+        const fill = new THREE.MeshBasicMaterial({ color: 0x4efebe, transparent: true, opacity: 0.24, depthWrite: false });
+        const line = new THREE.LineBasicMaterial({ color: 0x8dffdf, transparent: true, opacity: 0.92, depthTest: false });
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(dimensions.x, dimensions.y, dimensions.z), fill);
+        pad.position.copy(point);
+        pad.rotation.y = slotRotation;
+        const outline = new THREE.LineSegments(new THREE.EdgesGeometry(pad.geometry), line);
+        pad.add(outline);
+        slotGroup.add(pad);
+        slotPads.set(slot.id, { pad, fill, line });
+        slotOutlines.push(line);
         const button = label(floor || wall ? slot.label : `Slot ${index}`, point.clone().add(new THREE.Vector3(0, 0.08, 0)), () => actions.place(slot.id), 'target');
         button.onmouseenter = () => preview(slot.id, rotation);
         button.onmouseleave = () => preview('', 0);
@@ -433,17 +470,24 @@ export async function createScene(
 
   function preview(slot: string, rotation: number, redraw = true) {
     currentSlot = slot;
+    for (const [id, entry] of slotPads) {
+      const active = id === slot;
+      entry.fill.opacity = active ? 0.44 : 0.22;
+      entry.fill.color.setHex(active ? 0xa8ffe6 : 0x4efebe);
+    }
     const target = targets.get(slot);
     marker.visible = Boolean(target);
     if (ghost) ghost.visible = Boolean(target);
     if (target) {
+      const slotRotation = slot.startsWith('floor') ? THREE.MathUtils.degToRad(rotation) : target.rotation;
       marker.position.copy(target.point);
       marker.scale.copy(target.dimensions);
-      marker.rotation.y = slot.startsWith('floor') ? THREE.MathUtils.degToRad(rotation) : 0;
+      marker.rotation.y = slotRotation;
       if (ghost) {
         ghost.position.copy(target.point);
-        ghost.rotation.y = marker.rotation.y;
+        ghost.rotation.y = slotRotation;
         if (slot.startsWith('wall')) ghost.position.add(new THREE.Vector3(0, -0.15, -0.11));
+        if (slot.startsWith('desk')) ghost.position.add(new THREE.Vector3(0.32, 0, 0.02).applyAxisAngle(THREE.Object3D.DEFAULT_UP, slotRotation));
       }
     }
     if (redraw) render();
@@ -898,6 +942,11 @@ export async function createScene(
           actions.remove(picked.item, picked.cable);
         }
       }
+    }
+    if (slotOutlines.length && !reduced) {
+      const glow = 0.65 + 0.35 * Math.sin(now * 0.005);
+      for (const line of slotOutlines) line.opacity = glow;
+      render();
     }
     if (cameraMode === 3) return;
     player.position.copy(position);

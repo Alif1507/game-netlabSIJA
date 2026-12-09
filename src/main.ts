@@ -2,7 +2,7 @@ import './style.css';
 import { Soundtrack } from './soundtrack.ts';
 import { createTouchControls } from './touch.ts';
 import { createScene, type CameraMode, type SceneView } from './scene.ts';
-import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
+import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, nextHint, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
 import { load, save, type Save } from './storage.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -51,6 +51,7 @@ let trace: Trace[] = [];
 let traceIndex = 0;
 let traceStatus = '';
 let collapsed = false;
+let hintOpen = false;
 
 const paths = {
   lab: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4M7 10h3l2-3 2 6 2-3h1"/>',
@@ -315,12 +316,27 @@ function examsStale() {
   traceStatus = '';
 }
 
+function activeHint() {
+  if (pending) {
+    if (pending.startsWith('Meja')) return `Arahkan ke kotak hijau di lantai untuk memasang ${pending} (R untuk putar).`;
+    if (pending === 'Rak') return 'Arahkan ke kotak hijau di dinding untuk memasang Rak.';
+    return `Arahkan ke slot hijau yang menyala untuk memasang ${pending}.`;
+  }
+  if (cableEnd) {
+    return `Ujung ${cableEnd.item}/${cableEnd.port} terpasang. Pilih port ${cableEnd.item === 'SW1' ? 'PC (eth0)' : 'SW1 (p1–p8)'} yang kosong.`;
+  }
+  return nextHint(lab);
+}
+
 function renderHeading() {
   const room = rooms[lab.level];
+  const showHint = lab.level === 1 || hintOpen;
   heading.innerHTML = `
     <div><div class="breadcrumb">Kampus <span>›</span> Level ${lab.level} <span>·</span> ${room.topic}</div>
-    <h1>${room.title}</h1><p>${room.ticket}</p></div>
-    <div class="heading-actions">${button('undo', icon('undo') + ' Urungkan', '', `class="outline" ${histories[lab.level].length ? '' : 'disabled'}`)}
+    <h1>${room.title}</h1><p>${room.ticket}</p>
+    ${showHint ? `<p class="hint-banner"><strong>Petunjuk:</strong> ${html(activeHint())}</p>` : ''}</div>
+    <div class="heading-actions">${lab.level === 2 ? button('hint', hintOpen ? 'Tutup petunjuk' : 'Petunjuk', '', `class="outline" aria-pressed="${hintOpen}"`) : ''}
+    ${button('undo', icon('undo') + ' Urungkan', '', `class="outline" ${histories[lab.level].length ? '' : 'disabled'}`)}
     ${button('submit', 'Serahkan lab ' + icon('arrow'), '', 'class="primary"')}</div>`;
 }
 
@@ -667,6 +683,7 @@ function openLevel(level: Level) {
   traceStatus = '';
   sideTab = 'inventory';
   outputTab = 'trace';
+  hintOpen = false;
   lab = progress.labs[level] ?? createLab(level);
   persist();
   render();
@@ -857,6 +874,7 @@ app.addEventListener('click', event => {
       enter(false);
       break;
     case 'report': downloadReport(); break;
+    case 'hint': hintOpen = !hintOpen; renderHeading(); break;
     case 'collapse': drawer = ''; app.dataset.drawer = ''; break;
   }
 });

@@ -210,6 +210,52 @@ export function assess(lab: Lab): Check[] {
   return checks;
 }
 
+/** Returns a contextual next-step hint for the current lab state. */
+export function nextHint(lab: Lab): string {
+  const missingFurniture = ['Meja 1', ...(lab.level === 2 ? ['Meja 2'] : []), 'Rak'].filter(id => !lab.placements[id]);
+  if (missingFurniture.length) {
+    const first = missingFurniture[0];
+    return first === 'Rak'
+      ? 'Pilih Rak dari hotbar atau Inventaris, lalu pasang di kotak hijau pada dinding.'
+      : `Pilih ${first} dari hotbar atau Inventaris, lalu pasang di kotak hijau pada lantai (R untuk putar).`;
+  }
+  if (!lab.placements.SW1) return 'Pilih SW1, lalu pasang pada salah satu slot hijau di Rak.';
+  const missingPcs = lab.pcs.filter(pc => !lab.placements[pc.id]);
+  if (missingPcs.length) return `Pilih ${missingPcs.map(pc => pc.id).join(', ')}, lalu pasang pada slot hijau di meja.`;
+  if (!lab.switchPower) return 'Nyalakan daya SW1 melalui Inspektur.';
+  const offPcs = lab.pcs.filter(pc => !pc.power);
+  if (offPcs.length) return `Nyalakan daya ${offPcs.map(pc => pc.id).join(', ')} melalui Inspektur.`;
+  const uncabled = lab.pcs.filter(pc => !lab.cables[pc.id]);
+  if (uncabled.length) {
+    return `Sambungkan ${uncabled[0].id}/eth0 ke port SW1: pilih Kabel di hotbar atau bidik port lalu tekan Tarik kabel.`;
+  }
+  const disabledPort = lab.pcs.find(pc => !lab.ports[lab.cables[pc.id]]?.enabled);
+  if (disabledPort) {
+    const port = lab.cables[disabledPort.id];
+    return `Port SW1/${port} (${disabledPort.id}) nonaktif. Aktifkan dengan "no shutdown" di konsol SW1.`;
+  }
+  const wrongIp = lab.pcs.find(pc => pc.ip !== pc.expected || pc.prefix !== 24);
+  if (wrongIp) {
+    return `Buka ${wrongIp.id} (E / Buka) lalu isi IPv4 ${wrongIp.expected} dengan prefix 24 di Pengaturan Ethernet.`;
+  }
+  if (lab.level === 2) {
+    if (!lab.vlans[10] || !lab.vlans[20]) {
+      return 'Buka konsol SW1 dan buat VLAN 10 (GURU) serta VLAN 20 (SISWA) dengan perintah "vlan 10" dan "vlan 20".';
+    }
+    const wrongVlan = lab.pcs.find(pc => lab.ports[lab.cables[pc.id]]?.vlan !== pc.vlan);
+    if (wrongVlan) {
+      const port = lab.cables[wrongVlan.id];
+      return `${wrongVlan.id} tersambung ke SW1/${port} (VLAN ${lab.ports[port].vlan}). Ubah access VLAN ${port} ke ${wrongVlan.vlan} di panel Port atau konsol SW1.`;
+    }
+  }
+  if (!lab.probes.length) {
+    return lab.level === 1
+      ? 'Buka Uji jaringan, pilih prediksi, lalu jalankan ping PC-01 → PC-02.'
+      : 'Buka Uji jaringan, lalu uji ping (PC-G1 → PC-G2, PC-S1 → PC-S2) serta Uji broadcast.';
+  }
+  return 'Semua syarat siap! Klik Serahkan lab untuk menilai dan membuka level berikutnya.';
+}
+
 const help: Record<Mode, string> = {
   user: 'enable, show vlan brief, show interfaces status',
   priv: 'configure terminal, disable, show vlan brief, show interfaces status',
