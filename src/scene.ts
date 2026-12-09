@@ -9,7 +9,14 @@ const models = import.meta.glob<string>('../docs/SIJA-NetLab-3D-Models/models/{f
 const modelPath = (name: string) => models[`../docs/SIJA-NetLab-3D-Models/models/${name}.glb`];
 
 export type CameraMode = 1 | 2 | 3;
+export type AimState = { label: 'Pasang' | 'Sambung' | 'Buka'; ready: boolean; removable: boolean; target: string };
 export type SceneView = {
+  touch(enabled: boolean): void;
+  move(x: number, y: number): void;
+  look(dx: number, dy: number): void;
+  primary(): void;
+  holdStart(): void;
+  holdEnd(): void;
   update(lab: Lab, selection: string, pending: string, rotation: number, cable?: boolean, end?: { item: string; port: string }): void;
   menuCamera(): void;
   intro(duration: number): void;
@@ -35,6 +42,8 @@ export async function createScene(
     camera(mode: CameraMode): void; message(text: string): void;
     interrupted(): void;
     canWalk(): boolean;
+    aim?(state: AimState): void;
+    hold?(fraction: number): void;
   },
 ): Promise<SceneView> {
   const scene = new THREE.Scene();
@@ -52,6 +61,8 @@ export async function createScene(
   controls.maxDistance = 22;
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: null };
+  // Overview gestures: one finger pans, two fingers pinch to zoom and twist to orbit.
+  controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
 
   function render() {
     updateDraft();
@@ -160,6 +171,10 @@ export async function createScene(
   const keys = new Set<string>();
   const aim = new THREE.Vector2();
   let locked = false;
+  let touchMode = false;
+  const stick = new THREE.Vector2();
+  let tap: { started: number; start: THREE.Vector2 } | undefined;
+  let lastAim = '';
   let releasing = false;
   let reduced = false;
   let showcase = false;
@@ -409,6 +424,7 @@ export async function createScene(
         button.onmouseleave = () => preview('', 0);
       }
     }
+    if (walkActive()) aimAtScene();
     render();
   }
 
@@ -533,13 +549,81 @@ export async function createScene(
     const slot = activeItem ? targetSlot(picked) : '';
     preview(slot, itemRotation, false);
     const name = picked ? picked.cable ? `Kabel ${picked.item}` : picked.port ? `${picked.item}/${picked.port}` : picked.item : '';
-    aimText.textContent = activeItem ? slot ? `✓ ${activeItem} · Klik kanan untuk pasang` : `${activeItem} · Bidik slot kosong dalam jangkauan`
-      : cableTool ? picked?.port ? `${name} · Klik kanan untuk sambung` : 'Kabel Ethernet · Bidik port'
-      : name ? `E · Periksa ${name}` : '';
+    aimText.textContent = activeItem ? slot ? `✓ ${activeItem} · ${touchMode ? 'Ketuk Pasang' : 'Klik kanan untuk pasang'}` : `${activeItem} · Bidik slot kosong dalam jangkauan`
+      : cableTool ? picked?.port ? `${name} · ${touchMode ? 'Ketuk Sambung' : 'Klik kanan untuk sambung'}` : 'Kabel Ethernet · Bidik port'
+      : name ? `${touchMode ? 'Buka' : 'E'} · Periksa ${name}` : '';
+    const state: AimState = {
+      label: activeItem ? 'Pasang' : cableTool ? 'Sambung' : 'Buka',
+      ready: activeItem ? Boolean(slot) : cableTool ? Boolean(picked?.port) : Boolean(picked && !picked.cable),
+      removable: Boolean(picked),
+      target: name,
+    };
+    const signature = JSON.stringify(state);
+    if (signature !== lastAim) {
+      lastAim = signature;
+      actions.aim?.(state);
+    }
     return picked;
   }
 
+  /** Walking input is live with a captured mouse, or with touch controls while nothing covers the room. */
+  function walkActive() {
+    return locked || (touchMode && cameraMode !== 3 && !showcase && !inspecting && actions.canWalk());
+  }
+
+  /** Runs the contextual action: place, connect, or (optionally) open the aimed device. */
+  function act(picked: Pick | null, openDevice: boolean) {
+    if (currentSlot) actions.place(currentSlot);
+    else if (cableTool && picked?.port) actions.port(picked.item, picked.port);
+    else if (activeItem || cableTool) actions.message(activeItem ? 'Tidak ada slot pemasangan yang valid dalam jangkauan.' : 'Bidik port Ethernet yang kosong.');
+    else if (openDevice && picked && !picked.cable) {
+      pause();
+      workUntil = performance.now() + 650;
+      actions.inspect(picked.item, picked.port);
+      return;
+    } else if (openDevice) actions.message('Bidik perangkat dalam jangkauan untuk membukanya.');
+    workUntil = performance.now() + 650;
+  }
+
+  function primary() {
+    if (!walkActive()) return;
+    act(aimAtScene(), true);
+  }
+
+  function holdStart() {
+    if (!walkActive()) return;
+    const picked = removalTarget(aimAtScene());
+    if (!picked) return actions.message('Bidik perangkat, kabel, atau furnitur yang bisa dicopot.');
+    held = { target: picked, started: performance.now(), start: new THREE.Vector2() };
+    holdBar.value = 0;
+    holdBar.hidden = false;
+  }
+
+  function look(dx: number, dy: number) {
+    if (!walkActive()) return;
+    yaw -= dx * 0.0042;
+    pitch = THREE.MathUtils.clamp(pitch - dy * 0.0042, -1.35, 1.35);
+    updateCamera();
+    aimAtScene();
+    render();
+  }
+
+  function move(x: number, y: number) {
+    if (!walkActive()) stick.set(0, 0);
+    else stick.set(x, y);
+  }
+
+  function setTouch(enabled: boolean) {
+    touchMode = enabled;
+    host.classList.toggle('touch', enabled);
+    stick.set(0, 0);
+    if (enabled && document.pointerLockElement === canvas) { releasing = true; document.exitPointerLock(); }
+    lastAim = '';
+    if (!showcase) aimAtScene();
+  }
+
   function clearHold() {
+    if (held) actions.hold?.(0);
     held = undefined;
     holdBar.hidden = true;
   }
@@ -553,12 +637,13 @@ export async function createScene(
 
   function pause() {
     keys.clear();
+    stick.set(0, 0);
     clearHold();
     if (document.pointerLockElement === canvas) { releasing = true; document.exitPointerLock(); }
   }
 
   function resume() {
-    if (cameraMode !== 3 && actions.canWalk()) void canvas.requestPointerLock()?.catch(() => {});
+    if (cameraMode !== 3 && actions.canWalk() && !touchMode) void canvas.requestPointerLock()?.catch(() => {});
     else canvas.focus();
   }
 
@@ -639,6 +724,7 @@ export async function createScene(
     if (next === 3) reset();
     else {
       updateCamera();
+      if (walkActive()) aimAtScene();
       render();
     }
   }
@@ -657,15 +743,16 @@ export async function createScene(
 
   document.addEventListener('keydown', event => {
     if (showcase) return;
-    if (editable(event.target) || (cameraMode !== 3 && !locked) || event.altKey || event.ctrlKey || event.metaKey) return;
+    const walking = walkActive();
+    if (editable(event.target) || (cameraMode !== 3 && !walking) || event.altKey || event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (locked && ['w', 'a', 's', 'd'].includes(key)) {
+    if (walking && ['w', 'a', 's', 'd'].includes(key)) {
       event.preventDefault();
       keys.add(key);
     }
     if (event.repeat) return;
     if (key === 'r') actions.rotate();
-    if (key === 'e' && locked) {
+    if (key === 'e' && walking) {
       const picked = aimAtScene();
       if (picked && !picked.cable) {
         pause();
@@ -717,14 +804,13 @@ export async function createScene(
       if (event.button === 0) resume();
       return;
     }
-    if (cameraMode === 3) setPointer(event);
+    if (cameraMode === 3) {
+      setPointer(event);
+      tap = { started: performance.now(), start: new THREE.Vector2(event.clientX, event.clientY) };
+    }
     const picked = aimAtScene();
-    if (event.button === 2) {
-      if (currentSlot) actions.place(currentSlot);
-      else if (cableTool && picked?.port) actions.port(picked.item, picked.port);
-      else if (activeItem || cableTool) actions.message(activeItem ? 'Tidak ada slot pemasangan yang valid dalam jangkauan.' : 'Bidik port Ethernet yang kosong.');
-      workUntil = performance.now() + 650;
-    } else if (event.button === 0 && picked) {
+    if (event.button === 2) act(picked, false);
+    else if (event.button === 0 && picked) {
       held = { target: removalTarget(picked)!, started: performance.now(), start: new THREE.Vector2(event.clientX, event.clientY) };
       holdBar.value = 0;
       holdBar.hidden = false;
@@ -739,9 +825,17 @@ export async function createScene(
     }
   });
   canvas.addEventListener('pointerup', event => {
-    if (cameraMode !== 3 || event.button !== 0 || !held || cableTool || activeItem || inspecting) return;
-    if (performance.now() - held.started > 280 || held.start.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
+    const started = tap;
+    tap = undefined;
+    if (cameraMode !== 3 || event.button !== 0 || !started || inspecting) return;
+    if (performance.now() - started.started > 280 || started.start.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
+    setPointer(event);
     const picked = aimAtScene();
+    // A tap stands in for right-click on touch screens: place the held item or connect the cable.
+    if (activeItem || cableTool) {
+      if (event.pointerType !== 'mouse') act(picked, false);
+      return;
+    }
     if (picked && !picked.cable) actions.inspect(picked.item, picked.port);
   });
 
@@ -757,11 +851,15 @@ export async function createScene(
       return;
     }
     let moved = false;
-    if (locked && keys.size) {
-      const strafe = Number(keys.has('d')) - Number(keys.has('a'));
-      const forward = Number(keys.has('w')) - Number(keys.has('s'));
-      const motion = new THREE.Vector3(strafe, 0, -forward).normalize()
-        .applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw).multiplyScalar(dt * 2.45);
+    const walking = walkActive();
+    if (!walking) stick.set(0, 0);
+    if (walking && (keys.size || stick.lengthSq() > 0)) {
+      const strafe = Number(keys.has('d')) - Number(keys.has('a')) + stick.x;
+      const forward = Number(keys.has('w')) - Number(keys.has('s')) + stick.y;
+      // Keys walk at full speed; the joystick scales speed with how far it is pushed.
+      const direction = new THREE.Vector3(strafe, 0, -forward);
+      if (direction.length() > 1) direction.normalize();
+      const motion = direction.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw).multiplyScalar(dt * 2.45);
       const previous = position.clone();
       for (const axis of ['x', 'z'] as const) {
         const next = position.clone();
@@ -777,6 +875,7 @@ export async function createScene(
       if (!picked || picked.item !== held.target.item || picked.cable !== held.target.cable || picked.port !== held.target.port) clearHold();
       else {
         holdBar.value = now - held.started;
+        actions.hold?.(Math.min(holdBar.value / 600, 1));
         if (holdBar.value >= 600) {
           clearHold();
           workUntil = now + 650;
@@ -796,7 +895,7 @@ export async function createScene(
     if (moved || cameraMode === 2) {
       mixer.update(dt);
       updateCamera();
-      if (locked) aimAtScene();
+      if (walking) aimAtScene();
       render();
     }
   }
@@ -828,6 +927,7 @@ export async function createScene(
   canvas.tabIndex = 0;
   return {
     update, reset: () => mode(3), restart, mode, pause, focus, inspect, pulse, menuCamera, intro, resume, effect,
+    touch: setTouch, move, look, primary, holdStart, holdEnd: clearHold,
     reduceMotion: value => { reduced = value; },
     soundPosition: item => {
       const object = item && objects.get(item);

@@ -1,5 +1,6 @@
 import './style.css';
 import { Soundtrack } from './soundtrack.ts';
+import { createTouchControls } from './touch.ts';
 import { createScene, type CameraMode, type SceneView } from './scene.ts';
 import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
 import { load, save, type Save } from './storage.ts';
@@ -28,8 +29,13 @@ let returnScreen = 'menu';
 let briefing: Level = 1;
 let drawer = '';
 let hasSave = Boolean(progress.labs[progress.level]);
-let preferences = { volume: 0.7, effects: 0.8, music: 0.55, shuffle: true, mute: false, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches };
+let preferences = {
+  volume: 0.7, effects: 0.8, music: 0.55, shuffle: true, mute: false, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  touchMode: 'auto' as 'auto' | 'on' | 'off', sensitivity: 1, invertY: false, stickSize: 128, stickMode: 'float' as 'float' | 'fixed', haptics: true,
+};
 try { preferences = { ...preferences, ...JSON.parse(localStorage.getItem('netlab-preferences') ?? '{}') }; } catch {}
+const coarsePointer = matchMedia('(pointer: coarse)');
+let touchActive = false;
 let audio: AudioContext | undefined;
 let effectsBus: GainNode | undefined;
 const soundtrack = new Soundtrack();
@@ -119,8 +125,41 @@ quick.className = 'quick-actions';
 quick.innerHTML = button('drawer', 'Inventaris', 'inventory') + button('drawer', 'Modul', 'module')
   + button('output', 'Uji jaringan', 'trace') + button('pause-menu', 'Jeda');
 app.append(quick);
+const touch = createTouchControls(document.querySelector<HTMLElement>('.stage')!, {
+  move: (x, y) => view?.move(x, y),
+  look: (dx, dy) => view?.look(dx * preferences.sensitivity, dy * preferences.sensitivity * (preferences.invertY ? -1 : 1)),
+  primary: () => view?.primary(),
+  holdStart: () => view?.holdStart(),
+  holdEnd: () => view?.holdEnd(),
+  rotate: () => rotate(),
+  cancel: () => cancel(),
+});
+
+function applyTouch() {
+  touchActive = preferences.touchMode === 'on' || (preferences.touchMode === 'auto' && coarsePointer.matches);
+  app.dataset.touch = String(touchActive);
+  app.style.setProperty('--stick-size', `${preferences.stickSize}px`);
+  touch.configure({ floating: preferences.stickMode === 'float' });
+  view?.touch(touchActive);
+}
+coarsePointer.addEventListener('change', () => { applyTouch(); if (screen === 'game') render(); });
+applyTouch();
+
+function haptic(kind: string) {
+  if (!touchActive || !preferences.haptics || screen === 'cutscene') return;
+  const patterns: Record<string, number | number[]> = { seat: 18, rack: [12, 30, 22], plug: 12, unplug: 24, reject: [32, 45, 32], pass: [20, 60, 40] };
+  const pattern = patterns[kind];
+  if (pattern) try { navigator.vibrate?.(pattern); } catch {}
+}
+
+function lockLandscape() {
+  if (!touchActive) return;
+  const orientation = window.screen.orientation as ScreenOrientation & { lock?: (type: string) => Promise<void> };
+  void orientation?.lock?.('landscape').catch(() => {});
+}
 
 function tone(kind: string, source?: string) {
+  haptic(kind);
   if (!audio || !effectsBus || preferences.mute || screen === 'cutscene') return;
   const frequencies: Record<string, number> = { menu: 580, seat: 195, rack: 310, plug: 940, unplug: 440, reject: 125, pass: 860 };
   const oscillator = audio.createOscillator();
@@ -152,13 +191,14 @@ function savePreferences() {
 
 function fullscreen() {
   try {
-    const change = document.fullscreenElement ? document.exitFullscreen?.() : app.requestFullscreen?.();
+    const change = document.fullscreenElement ? document.exitFullscreen?.() : app.requestFullscreen?.()?.then(lockLandscape);
     void change?.catch(() => {});
   } catch {}
 }
 
 function setScreen(next: string) {
   view?.pause();
+  touch.reset();
   screen = next;
   app.dataset.screen = next;
   syncAudio();
@@ -172,9 +212,10 @@ function setScreen(next: string) {
   const room = rooms[briefing];
   const last = rooms[lab.level];
   const display = document.fullscreenElement ? 'Keluar layar penuh' : 'Layar penuh';
+  const rotateHint = '<p class="rotate-hint">Putar perangkat ke posisi lanskap untuk ruang pandang terbaik.</p>';
   let body = '';
-  if (next === 'start') body = '<h1>SIJA NetLab 3D</h1>' + button('start', 'Masuk ke lab', '', 'class="primary"');
-  if (next === 'menu') body = '<h1>Jadwal praktik</h1>' + button('practice', 'Mulai praktik', '', 'class="primary"')
+  if (next === 'start') body = '<h1>SIJA NetLab 3D</h1>' + button('start', 'Masuk ke lab', '', 'class="primary"') + rotateHint;
+  if (next === 'menu') body = '<h1>Jadwal praktik</h1>' + rotateHint + button('practice', 'Mulai praktik', '', 'class="primary"')
     + (hasSave ? button('resume-save', 'Lanjutkan', '', 'class="outline"') + `<p>${last.title} · ${lab.probes?.at(-1) ? 'Lanjutkan pengujian jaringan' : last.ticket}</p>` : '')
     + button('rooms', 'Pilih room', '', 'class="outline"') + button('settings', 'Pengaturan', '', 'class="outline"')
     + button('fullscreen', display, '', 'class="outline"');
@@ -194,7 +235,16 @@ function setScreen(next: string) {
     <label>Volume soundtrack<input data-pref="music" type="range" min="0" max="1" step=".05" value="${preferences.music}"></label>
     <label class="check-pref"><input data-pref="shuffle" type="checkbox" ${preferences.shuffle ? 'checked' : ''}> Acak urutan soundtrack</label>
     <label class="check-pref"><input data-pref="mute" type="checkbox" ${preferences.mute ? 'checked' : ''}> Matikan suara</label>
-    <label class="check-pref"><input data-pref="reduced" type="checkbox" ${preferences.reduced ? 'checked' : ''}> Kurangi animasi</label>`
+    <label class="check-pref"><input data-pref="reduced" type="checkbox" ${preferences.reduced ? 'checked' : ''}> Kurangi animasi</label>
+    <h2>Kontrol sentuh</h2>
+    <label>Mode sentuh<select data-pref="touchMode">${([['auto', 'Otomatis'], ['on', 'Aktif'], ['off', 'Nonaktif']] as const).map(([id, text]) =>
+      `<option value="${id}" ${preferences.touchMode === id ? 'selected' : ''}>${text}</option>`).join('')}</select></label>
+    <label>Sensitivitas kamera sentuh<input data-pref="sensitivity" type="range" min=".3" max="2.5" step=".1" value="${preferences.sensitivity}"></label>
+    <label class="check-pref"><input data-pref="invertY" type="checkbox" ${preferences.invertY ? 'checked' : ''}> Balik sumbu vertikal</label>
+    <label>Ukuran joystick<input data-pref="stickSize" type="range" min="96" max="180" step="4" value="${preferences.stickSize}"></label>
+    <label>Posisi joystick<select data-pref="stickMode"><option value="float" ${preferences.stickMode === 'float' ? 'selected' : ''}>Mengambang mengikuti ibu jari</option>
+      <option value="fixed" ${preferences.stickMode === 'fixed' ? 'selected' : ''}>Tetap di kiri bawah</option></select></label>
+    <label class="check-pref"><input data-pref="haptics" type="checkbox" ${preferences.haptics ? 'checked' : ''}> Getaran haptik</label>`
     + button('fullscreen', display, '', 'class="outline"') + button('back-settings', 'Kembali', '', 'class="primary"');
   menu.innerHTML = `<div class="schedule">${body}</div>`;
   menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
@@ -287,6 +337,7 @@ function renderInventory() {
     <div class="tabs">
       ${button('side', 'Inventaris', 'inventory', `aria-pressed="${!isModule}"`)}
       ${button('side', 'Modul', 'module', `aria-pressed="${isModule}"`)}
+      ${button('collapse', 'Tutup', '', 'class="outline close-device"')}
     </div>
     ${isModule ? `<div class="panel-content module">
       <h2>Tiket kerja</h2><p>${rooms[lab.level].ticket}</p>
@@ -413,6 +464,7 @@ function adapterMac(id: string) {
 function inspect(item: string, port?: string) {
   if (!lab.placements[item] || (item !== 'SW1' && !lab.pcs.some(pc => pc.id === item))) return select(item);
   view?.pause();
+  touch.reset();
   device = item;
   devicePort = port && portIds.includes(port) ? port : 'p1';
   deviceTab = item === 'SW1' ? 'port' : 'ethernet';
@@ -477,6 +529,8 @@ function render() {
   renderOutput();
   renderControls();
   view?.update(lab, selected, pending, rotation, tool === 'cable', cableEnd);
+  touch.update({ rotate: pending.startsWith('Meja'), cancel: Boolean(pending || cableEnd || tool) });
+  if (drawer) touch.reset();
 }
 
 function select(item: string) {
@@ -491,8 +545,9 @@ function select(item: string) {
 }
 
 function renderControls() {
-  cameras.innerHTML = ([['1', 'Mata teknisi'], ['2', 'Ikuti teknisi'], ['3', 'Seluruh ruang']] as const).map(([id, label]) =>
-    button('camera', `<kbd>${id}</kbd> ${label}`, id, `class="outline" aria-pressed="${Number(id) === camera}"`)).join('')
+  cameras.innerHTML = (touchActive ? button('pause-menu', 'Jeda', '', 'class="outline pause-button" aria-label="Jeda"') : '')
+    + ([['1', 'Mata teknisi'], ['2', 'Ikuti teknisi'], ['3', 'Seluruh ruang']] as const).map(([id, label]) =>
+    button('camera', `<kbd>${id}</kbd> <span>${label}</span>`, id, `class="outline" aria-label="${label}" title="${label}" aria-pressed="${Number(id) === camera}"`)).join('')
     + (camera === 3 ? button('denah', icon('target'), '', 'class="outline" title="Lihat seluruh room" aria-label="Lihat seluruh room"') : '');
   const items = inventory(lab);
   hotbar.innerHTML = [...items, 'cable'].map(id => {
@@ -501,7 +556,11 @@ function renderControls() {
     return button('tool', `${isCable ? icon('cable') : itemIcon(id)}<span>${isCable ? 'Kabel' : id}</span><b>${count}</b>`, id,
       `class="tool" aria-pressed="${tool === id}" title="${isCable ? 'Kabel Ethernet' : id}" ${count ? '' : 'disabled'}`);
   }).join('');
-  controlsHelp.textContent = camera === 3
+  controlsHelp.textContent = touchActive
+    ? camera === 3
+      ? 'Seret 1 jari: geser · Cubit: zoom · Seret 2 jari: putar · Ketuk: pilih/pasang · Tahan: copot'
+      : 'Joystick kiri: jalan · Seret kanan: lihat · Buka/Pasang/Sambung · Tahan Copot'
+    : camera === 3
     ? 'Roda + seret: orbit · Seret: pan · Gulir: zoom · Klik kanan: pasang · Tahan klik kiri: copot'
     : 'Klik ruang untuk mulai · WASD: jalan · E: periksa · R: putar · Gulir: inventaris · Esc: lepas mouse';
 }
@@ -830,6 +889,16 @@ app.addEventListener('input', event => {
     case 'shuffle': preferences.shuffle = input.checked; break;
     case 'mute': preferences.mute = input.checked; break;
     case 'reduced': preferences.reduced = input.checked; view?.reduceMotion(input.checked); break;
+    case 'sensitivity': preferences.sensitivity = Number(input.value); break;
+    case 'invertY': preferences.invertY = input.checked; break;
+    case 'haptics': preferences.haptics = input.checked; if (input.checked) haptic('plug'); break;
+    case 'stickSize': preferences.stickSize = Number(input.value); applyTouch(); break;
+    case 'stickMode': preferences.stickMode = input.value === 'fixed' ? 'fixed' : 'float'; applyTouch(); break;
+    case 'touchMode':
+      preferences.touchMode = input.value === 'on' ? 'on' : input.value === 'off' ? 'off' : 'auto';
+      applyTouch();
+      renderControls();
+      break;
   }
   if (input.dataset.pref) savePreferences();
   if (element.id === 'report-note') {
@@ -926,30 +995,37 @@ app.addEventListener('submit', event => {
 render();
 setScreen('start');
 document.addEventListener('fullscreenchange', () => {
-  if (screen === 'game' && !document.fullscreenElement && document.pointerLockElement) setScreen('pause');
+  if (screen === 'game' && !document.fullscreenElement && (document.pointerLockElement || touchActive)) setScreen('pause');
   else if (screen !== 'game') setScreen(screen);
 });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && screen === 'game') setScreen('pause');
+});
+const walkingByTouch = () => touchActive && camera !== 3;
 void createScene(document.querySelector('#viewport')!, {
   select,
   inspect,
   place: slot => {
     placeItem(slot);
-    if (document.querySelector('#viewport.mouse-locked') && !pending) {
+    if ((document.querySelector('#viewport.mouse-locked') || walkingByTouch()) && !pending) {
       selected = '';
       renderInspector();
+      app.dataset.inspector = 'false';
     }
   },
   port: (item, port) => {
     selectPort(item, port);
-    if (document.pointerLockElement) {
+    if (document.pointerLockElement || walkingByTouch()) {
       selected = '';
       app.dataset.inspector = 'false';
     }
   },
-  camera: mode => { camera = mode; renderControls(); },
+  camera: mode => { camera = mode; app.dataset.camera = String(mode); touch.reset(); renderControls(); },
   message: message => inform(message, true),
   interrupted: () => { if (screen === 'game') setScreen('pause'); },
-  canWalk: () => screen === 'game' && !drawer && !campus.open,
+  canWalk: () => screen === 'game' && !drawer && !campus.open && !deviceScreen.open,
+  aim: state => touch.update(state),
+  hold: fraction => touch.hold(fraction),
   rotate,
   scroll: delta => {
     const items = [...inventory(lab).filter(id => !lab.placements[id]), ...(Object.keys(lab.cables).length < lab.pcs.length ? ['cable'] : [])];
@@ -974,6 +1050,7 @@ void createScene(document.querySelector('#viewport')!, {
 }).then(scene => {
   view = scene;
   scene.reduceMotion(preferences.reduced);
+  scene.touch(touchActive);
   if (screen === 'cutscene') scene.intro(preferences.reduced ? 1750 : 4500);
   else if (screen !== 'game') scene.menuCamera();
   document.querySelector('#scene-status')?.remove();
