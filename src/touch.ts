@@ -16,6 +16,7 @@ export type TouchState = {
   label: string;
   ready: boolean;
   removable: boolean;
+  cable: boolean;
   rotate: boolean;
   cancel: boolean;
 };
@@ -24,6 +25,7 @@ export type TouchHandlers = {
   move(x: number, y: number): void;
   look(dx: number, dy: number): void;
   primary(): void;
+  cable(): void;
   holdStart(): void;
   holdEnd(): void;
   rotate(): void;
@@ -46,6 +48,7 @@ export function createTouchControls(host: HTMLElement, handlers: TouchHandlers):
     <div class="touch-stick" aria-hidden="true"><div class="stick-base"><div class="stick-knob"></div></div></div>
     <div class="touch-actions" aria-label="Tombol aksi">
       <button type="button" class="touch-button touch-secondary" data-touch="rotate" hidden>Putar 90°</button>
+      <button type="button" class="touch-button touch-secondary touch-cable" data-touch="cable" hidden>Tarik kabel</button>
       <button type="button" class="touch-button touch-secondary touch-cancel" data-touch="cancel" aria-label="Batal" hidden>×</button>
       <button type="button" class="touch-button touch-remove" data-touch="remove" hidden>Copot</button>
       <button type="button" class="touch-button touch-primary" data-touch="primary" data-ready="false">Buka</button>
@@ -58,6 +61,7 @@ export function createTouchControls(host: HTMLElement, handlers: TouchHandlers):
   const knob = root.querySelector<HTMLElement>('.stick-knob')!;
   const primary = root.querySelector<HTMLButtonElement>('[data-touch="primary"]')!;
   const remove = root.querySelector<HTMLButtonElement>('[data-touch="remove"]')!;
+  const cable = root.querySelector<HTMLButtonElement>('[data-touch="cable"]')!;
   const rotate = root.querySelector<HTMLButtonElement>('[data-touch="rotate"]')!;
   const cancel = root.querySelector<HTMLButtonElement>('[data-touch="cancel"]')!;
 
@@ -149,6 +153,7 @@ export function createTouchControls(host: HTMLElement, handlers: TouchHandlers):
     button.addEventListener('click', event => { if (event.detail === 0) action(); });
   }
   tapButton(primary, () => handlers.primary());
+  tapButton(cable, () => handlers.cable());
   tapButton(rotate, () => handlers.rotate());
   tapButton(cancel, () => handlers.cancel());
 
@@ -178,6 +183,7 @@ export function createTouchControls(host: HTMLElement, handlers: TouchHandlers):
       if (state.removable !== undefined) {
         remove.hidden = !state.removable && removePointer === undefined;
       }
+      if (state.cable !== undefined) cable.hidden = !state.cable;
       if (state.rotate !== undefined) rotate.hidden = !state.rotate;
       if (state.cancel !== undefined) cancel.hidden = !state.cancel;
     },

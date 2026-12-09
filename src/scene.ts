@@ -9,12 +9,13 @@ const models = import.meta.glob<string>('../docs/SIJA-NetLab-3D-Models/models/{f
 const modelPath = (name: string) => models[`../docs/SIJA-NetLab-3D-Models/models/${name}.glb`];
 
 export type CameraMode = 1 | 2 | 3;
-export type AimState = { label: 'Pasang' | 'Sambung' | 'Buka'; ready: boolean; removable: boolean; target: string };
+export type AimState = { label: 'Pasang' | 'Sambung' | 'Buka'; ready: boolean; removable: boolean; cable: boolean; target: string };
 export type SceneView = {
   touch(enabled: boolean): void;
   move(x: number, y: number): void;
   look(dx: number, dy: number): void;
   primary(): void;
+  pullCable(): void;
   holdStart(): void;
   holdEnd(): void;
   update(lab: Lab, selection: string, pending: string, rotation: number, cable?: boolean, end?: { item: string; port: string }): void;
@@ -156,6 +157,7 @@ export async function createScene(
   let activeItem = '';
   let cableTool = false;
   let cables: Lab['cables'] = {};
+  let cablesLeft = 0;
   let itemRotation = 0;
   let colliders: THREE.Box3[] = [];
   let cameraMode: CameraMode = 1;
@@ -294,6 +296,7 @@ export async function createScene(
     activeItem = pending;
     cableTool = cable;
     cables = lab.cables;
+    cablesLeft = Math.max(0, lab.pcs.length - Object.keys(lab.cables).length);
     itemRotation = rotation;
     if (ghost) scene.remove(ghost);
     ghost = undefined;
@@ -548,14 +551,17 @@ export async function createScene(
     const picked = hit();
     const slot = activeItem ? targetSlot(picked) : '';
     preview(slot, itemRotation, false);
+    const portFree = Boolean(picked?.port && (picked.item === 'SW1' ? !Object.values(cables).includes(picked.port) : !cables[picked.item]));
+    const canPull = Boolean(!activeItem && !cableTool && portFree && cablesLeft > 0);
     const name = picked ? picked.cable ? `Kabel ${picked.item}` : picked.port ? `${picked.item}/${picked.port}` : picked.item : '';
     aimText.textContent = activeItem ? slot ? `✓ ${activeItem} · ${touchMode ? 'Ketuk Pasang' : 'Klik kanan untuk pasang'}` : `${activeItem} · Bidik slot kosong dalam jangkauan`
       : cableTool ? picked?.port ? `${name} · ${touchMode ? 'Ketuk Sambung' : 'Klik kanan untuk sambung'}` : 'Kabel Ethernet · Bidik port'
-      : name ? `${touchMode ? 'Buka' : 'E'} · Periksa ${name}` : '';
+      : name ? `${touchMode ? 'Buka' : 'E'} · Periksa ${name}${canPull && !touchMode ? ' · Klik kanan: tarik kabel' : ''}` : '';
     const state: AimState = {
       label: activeItem ? 'Pasang' : cableTool ? 'Sambung' : 'Buka',
       ready: activeItem ? Boolean(slot) : cableTool ? Boolean(picked?.port) : Boolean(picked && !picked.cable),
       removable: Boolean(picked),
+      cable: canPull,
       target: name,
     };
     const signature = JSON.stringify(state);
@@ -575,7 +581,9 @@ export async function createScene(
   function act(picked: Pick | null, openDevice: boolean) {
     if (currentSlot) actions.place(currentSlot);
     else if (cableTool && picked?.port) actions.port(picked.item, picked.port);
-    else if (activeItem || cableTool) actions.message(activeItem ? 'Tidak ada slot pemasangan yang valid dalam jangkauan.' : 'Bidik port Ethernet yang kosong.');
+    else if (!activeItem && !cableTool && !openDevice && picked?.port) {
+      actions.port(picked.item, picked.port);
+    } else if (activeItem || cableTool) actions.message(activeItem ? 'Tidak ada slot pemasangan yang valid dalam jangkauan.' : 'Bidik port Ethernet yang kosong.');
     else if (openDevice && picked && !picked.cable) {
       pause();
       workUntil = performance.now() + 650;
@@ -588,6 +596,14 @@ export async function createScene(
   function primary() {
     if (!walkActive()) return;
     act(aimAtScene(), true);
+  }
+
+  function pullCable() {
+    if (!walkActive()) return;
+    const picked = aimAtScene();
+    if (!picked?.port) return actions.message('Bidik port Ethernet yang kosong.');
+    actions.port(picked.item, picked.port);
+    workUntil = performance.now() + 650;
   }
 
   function holdStart() {
@@ -927,7 +943,7 @@ export async function createScene(
   canvas.tabIndex = 0;
   return {
     update, reset: () => mode(3), restart, mode, pause, focus, inspect, pulse, menuCamera, intro, resume, effect,
-    touch: setTouch, move, look, primary, holdStart, holdEnd: clearHold,
+    touch: setTouch, move, look, primary, pullCable, holdStart, holdEnd: clearHold,
     reduceMotion: value => { reduced = value; },
     soundPosition: item => {
       const object = item && objects.get(item);

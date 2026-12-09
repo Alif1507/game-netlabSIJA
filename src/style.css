@@ -324,7 +324,14 @@ dialog::backdrop { background: #060b14bf; backdrop-filter: blur(4px); }
 .touch-remove.holding { transform: scale(1.06); }
 .touch-secondary { grid-row: 1; width: 56px; height: 56px; font-size: 11px; line-height: 1.1; }
 .touch-secondary[data-touch="rotate"] { grid-column: 1; }
+.touch-cable { grid-column: 2; border-color: var(--accent); color: var(--accent); }
 .touch-cancel { grid-column: 2; font-size: 26px; font-weight: 500; border-color: #f3a585; }
+.device-cable {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 10px; padding: 9px 11px; border-radius: 8px; background: #0b1725; border: 1px solid #354c63; font-size: 12px;
+}
+.device-cable span { display: inline-flex; align-items: center; gap: 7px; color: #c7d9ea; }
+.device-cable svg { width: 15px; height: 15px; color: var(--accent); flex: none; }
 /* The overview keeps only rotate / cancel; gestures go straight to the room. */
 #app[data-camera="3"] :is(.touch-look, .touch-stick, .touch-primary, .touch-remove) { display: none; }
 #app:is([data-drawer="inventory"], [data-drawer="output"]) .touch-hud,

@@ -129,6 +129,7 @@ const touch = createTouchControls(document.querySelector<HTMLElement>('.stage')!
   move: (x, y) => view?.move(x, y),
   look: (dx, dy) => view?.look(dx * preferences.sensitivity, dy * preferences.sensitivity * (preferences.invertY ? -1 : 1)),
   primary: () => view?.primary(),
+  cable: () => view?.pullCable(),
   holdStart: () => view?.holdStart(),
   holdEnd: () => view?.holdEnd(),
   rotate: () => rotate(),
@@ -372,7 +373,7 @@ function renderInspector() {
       <label>Prefix<input name="prefix" type="number" min="1" max="32" value="${pc.prefix}" required></label>
       <button class="primary full">Simpan IPv4</button></form>
       <h3>Port Ethernet</h3>
-      ${button('port', `eth0 <span>${lab.cables[pc.id] ? `SW1/${lab.cables[pc.id]}` : 'Pilih port'}</span>`, `${pc.id}|eth0`, 'class="choice full"')}
+      ${button('port', `eth0 <span>${lab.cables[pc.id] ? `SW1/${lab.cables[pc.id]}` : cableEnd?.item === 'SW1' ? 'Sambung' : 'Tarik kabel'}</span>`, `${pc.id}|eth0`, 'class="choice full"')}
       ${lab.cables[pc.id] ? button('unplug', 'Lepas kabel', pc.id, 'class="outline full"') : ''}
       ${cableEnd?.item === pc.id && !lab.cables[pc.id] ? `<h3>Port SW1</h3><div class="port-grid">${portIds.map(port => button('port', port, `SW1|${port}`, `class="choice" ${!lab.placements.SW1 || Object.values(lab.cables).includes(port) ? 'disabled' : ''}`)).join('')}</div>` : ''}
       <div class="device-actions">${button('focus', 'Fokus port', pc.id, 'class="outline"')}${button('power', pc.power ? 'Matikan PC' : 'Nyalakan PC', pc.id, 'class="outline"')}</div>`;
@@ -419,9 +420,15 @@ function renderDevice() {
   if (pc) {
     const status = !powered ? 'Daya mati' : !lab.cables[pc.id] ? 'Kabel terlepas' : link(lab, pc.id) ? 'Link up' : 'Link down';
     const mac = adapterMac(pc.id);
+    const peerPort = lab.cables[pc.id];
+    const cablesLeft = Object.keys(lab.cables).length < lab.pcs.length;
+    const canConnect = cableEnd?.item === 'SW1';
+    const cableAction = peerPort
+      ? `<div class="device-cable"><span>${icon('cable')} Tersambung ke SW1/${peerPort}</span>${button('unplug-device', 'Lepas kabel', pc.id, 'class="outline"')}</div>`
+      : `<div class="device-cable"><span>${icon('cable')} ${canConnect ? `Ujung aktif: SW1/${cableEnd!.port}` : 'Port eth0 kosong'}</span>${button('pull-cable', canConnect ? `Sambung ke SW1/${cableEnd!.port}` : 'Tarik kabel', `${pc.id}|eth0`, `class="outline" ${!canConnect && !cablesLeft ? 'disabled' : ''}`)}</div>`;
     const values = addressDraft ?? { ip: pc.ip, prefix: String(pc.prefix), gateway: pc.gateway ?? '' };
     const field = (name: keyof typeof values, label: string) => `<label>${label}<input name="${name}" value="${html(values[name])}" aria-invalid="${invalidField === name}"></label>`;
-    content = `<p>eth0 · MAC ${mac} · ${status}</p>`;
+    content = `<p>eth0 · MAC ${mac} · ${status}</p>${cableAction}`;
     if (deviceTab === 'ethernet') content += `<form id="ethernet-form" class="device-form" novalidate><fieldset ${powered ? '' : 'disabled'}>
       ${field('ip', 'Alamat IPv4')}${field('prefix', 'Prefix IPv4')}${field('gateway', 'Default gateway')}
       <button class="primary">Terapkan</button></fieldset></form>`;
@@ -434,12 +441,18 @@ function renderDevice() {
     const port = lab.ports[devicePort];
     content = `<p>Switch Ethernet · 8 port · ${powered ? 'Daya aktif' : 'Daya mati'}</p>`;
     if (deviceTab === 'port') {
+      const cablesLeft = Object.keys(lab.cables).length < lab.pcs.length;
+      const canConnect = Boolean(cableEnd && cableEnd.item !== 'SW1');
+      const cableAction = peer
+        ? `<div class="device-cable"><span>${icon('cable')} Tersambung ke ${peer.id}/eth0</span>${button('unplug-device', 'Lepas kabel', peer.id, 'class="outline"')}</div>`
+        : `<div class="device-cable"><span>${icon('cable')} ${canConnect ? `Ujung aktif: ${cableEnd!.item}/${cableEnd!.port}` : 'Port kosong'}</span>${button('pull-cable', canConnect ? `Sambung ke ${cableEnd!.item}/${cableEnd!.port}` : 'Tarik kabel', `SW1|${devicePort}`, `class="outline" ${!canConnect && !cablesLeft ? 'disabled' : ''}`)}</div>`;
       content += `<div class="switch-face" aria-label="Panel depan SW1">${portIds.map(id => {
         const attached = lab.pcs.find(p => lab.cables[p.id] === id);
         const up = attached && link(lab, attached.id);
         return button('socket', `<i class="${up ? 'lit' : ''}"></i><strong>${id}</strong><small>${up ? 'Up' : 'Down'}</small>`, id, `aria-pressed="${id === devicePort}"`);
       }).join('')}</div>
       <h3>SW1/${devicePort}</h3><p>Ujung kabel: ${peer ? peer.id + '/eth0' : 'Kosong'} · Admin: ${port.enabled ? 'Aktif' : 'Nonaktif'} · Link: ${peer && link(lab, peer.id) ? 'Up' : 'Down'} · Mode: Access</p>
+      ${cableAction}
       <form id="access-form" class="device-form"><fieldset ${powered ? '' : 'disabled'}>
       <label>Access VLAN<select name="vlan">${Object.entries(lab.vlans).map(([id, name]) => `<option value="${id}" ${Number(id) === port.vlan ? 'selected' : ''}>${id} · ${html(name)}</option>`).join('')}</select></label>
       <button class="primary">Terapkan</button></fieldset></form>`;
@@ -750,10 +763,29 @@ app.addEventListener('click', event => {
     case 'place': placeItem(value); break;
     case 'cancel': cancel(); break;
     case 'port': {
-      const [device, port] = value.split('|');
-      selectPort(device, port);
+      const [item, port] = value.split('|');
+      selectPort(item, port);
       break;
     }
+    case 'pull-cable': {
+      const [item, port] = value.split('|');
+      if (cableEnd && (cableEnd.item === 'SW1') !== (item === 'SW1')) {
+        selectPort(item, port);
+        renderDevice();
+      } else {
+        closeInspection();
+        selectPort(item, port);
+      }
+      break;
+    }
+    case 'unplug-device':
+      mutate(() => { unplug(lab, value); return ''; }, `Kabel ${value} dilepas.`, true);
+      cableEnd = undefined;
+      render();
+      renderDevice();
+      tone('unplug', value);
+      view?.effect(value, 'unplug', 'eth0');
+      break;
     case 'power':
       mutate(() => {
         if (value === 'SW1') lab.switchPower = !lab.switchPower;
