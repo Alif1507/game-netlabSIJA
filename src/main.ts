@@ -123,6 +123,10 @@ deviceScreen.className = 'device-screen';
 deviceScreen.setAttribute('aria-label', 'Layar perangkat');
 app.append(deviceScreen);
 deviceScreen.addEventListener('cancel', event => { event.preventDefault(); closeInspection(); });
+const completeModal = document.createElement('dialog');
+completeModal.className = 'complete-modal';
+completeModal.setAttribute('aria-labelledby', 'complete-title');
+app.append(completeModal);
 const quick = document.createElement('nav');
 quick.className = 'quick-actions';
 quick.innerHTML = button('drawer', 'Inventaris', 'inventory') + button('drawer', 'Modul', 'module')
@@ -705,6 +709,27 @@ function selectPort(item: string, port: string) {
   render();
 }
 
+function showCompletion() {
+  touch.reset();
+  const hasNext = lab.level === 1;
+  completeModal.innerHTML = `
+    <div class="complete-badge" aria-hidden="true">${icon('check')}</div>
+    <div class="breadcrumb">Level ${lab.level} · ${rooms[lab.level].title}</div>
+    <h2 id="complete-title">Lab selesai &amp; lulus!</h2>
+    <p>${checks.length}/${checks.length} pemeriksaan lulus. ${hasNext
+      ? 'Level berikutnya (Level 2 · Lab bersama) sekarang terbuka.'
+      : 'Kamu telah menyelesaikan seluruh ruangan praktik yang tersedia.'}</p>
+    <div class="complete-actions">
+      ${hasNext
+        ? button('next-level', 'Lanjut ke Level 2 ' + icon('arrow'), '2', 'class="primary"')
+        : button('complete-menu', 'Kembali ke Main Menu', '', 'class="primary"')}
+      ${button('report', 'Unduh laporan', '', 'class="outline"')}
+      ${button('close-complete', 'Lihat detail hasil', '', 'class="outline"')}
+    </div>`;
+  if (!completeModal.open) completeModal.showModal();
+  completeModal.querySelector<HTMLButtonElement>('button.primary')?.focus();
+}
+
 function showCampus() {
   view?.pause();
   campus.innerHTML = `<div class="dialog-heading"><div><div class="breadcrumb">SIJA NetLab 3D</div><h2 id="campus-title">Peta kampus</h2></div>${button('close-map', 'Tutup', '', 'class="outline"')}</div>
@@ -916,6 +941,11 @@ app.addEventListener('click', event => {
         if (!progress.completed.includes(lab.level)) progress.completed.push(lab.level);
         if (lab.level === 1) progress.unlocked = true;
         persist();
+        inform(`✓ Level ${lab.level} lulus (${checks.length}/${checks.length} pemeriksaan).`);
+        showCompletion();
+      } else {
+        const failed = checks.filter(row => !row.ok).length;
+        inform(`Lab belum lulus · ${failed} pemeriksaan perlu diperbaiki.`, true);
       }
       renderOutput();
       output.scrollIntoView({ block: 'nearest' });
@@ -925,9 +955,17 @@ app.addEventListener('click', event => {
     case 'step': step(); break;
     case 'map': showCampus(); break;
     case 'close-map': campus.close(); break;
+    case 'close-complete': completeModal.close(); break;
+    case 'complete-menu': completeModal.close(); persist(); setScreen('menu'); break;
+    case 'next-level':
+      completeModal.close();
+      briefing = 2;
+      setScreen('brief');
+      break;
     case 'level':
       briefing = value === '2' ? 2 : 1;
       campus.close();
+      completeModal.close();
       enter(false);
       break;
     case 'report': downloadReport(); break;
@@ -963,7 +1001,7 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
-  if (campus.open) return;
+  if (campus.open || completeModal.open) return;
   if (screen === 'cutscene' && event.key === 'Escape') { finishCutscene(); return; }
   if (screen !== 'game') {
     if (screen === 'start' && event.key === 'Enter' && event.target !== menu.querySelector('button')) menu.querySelector('button')?.click();
@@ -1208,7 +1246,7 @@ void createScene(document.querySelector('#viewport')!, {
   camera: mode => { camera = mode; app.dataset.camera = String(mode); touch.reset(); renderControls(); },
   message: message => inform(message, true),
   interrupted: () => { if (screen === 'game') setScreen('pause'); },
-  canWalk: () => screen === 'game' && !drawer && !campus.open && !deviceScreen.open,
+  canWalk: () => screen === 'game' && !drawer && !campus.open && !deviceScreen.open && !completeModal.open,
   aim: state => touch.update(state),
   hold: fraction => touch.hold(fraction),
   rotate,
