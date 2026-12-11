@@ -27,9 +27,9 @@ Run `npm test` for the simulator and joystick checks or `npm run build` to type-
 
 ### Room controls (desktop)
 
-- Press **1** for first-person, **2** to follow the technician, or **3** for the room overview. Camera changes keep your place in the room.
-- Click the room to capture the mouse. Walk with **WASD**, aim with the mouse, and press **E** to inspect a device. Press **Esc** to release the mouse or cancel an action.
-- Scroll to select a hotbar item while walking. Press **R** to rotate a table. Right-click a valid slot to place the item or right-click two free ports with **Kabel** selected to connect them. Hold the left button on a device or cable for 0.6 seconds to remove it.
+- Press **V** to cycle cameras or **F1** (first-person), **F2** (follow technician), and **F3** (room overview). Camera changes keep your place in the room.
+- Click the room to capture the mouse. Walk with **WASD**, aim with the mouse, and press **E** to inspect a device. Press **Tab** (or the **Lepas kursor** button) to release or lock the cursor without pausing, and **Esc** to cancel an action or open the pause menu.
+- Press **1–9** (or scroll while walking) to select a hotbar item. Press **R** to rotate a table. Right-click a valid slot to place the item or right-click two free ports with **Kabel** selected to connect them. Hold the left button on a device or cable for 0.6 seconds to remove it.
 - In the overview, drag with the middle button to orbit, drag with the left button to pan, and scroll to zoom. Double-click a device or use **Fokus port** for a close-up. Placement and cabling also work through the HTML panels.
 
 ### Room controls (touch)

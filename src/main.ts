@@ -200,6 +200,30 @@ function fullscreen() {
   } catch {}
 }
 
+function controlGuide() {
+  const rows: [string, string][] = touchActive
+    ? [
+        ['Joystick kiri', 'Jalan (pelan hingga cepat)'],
+        ['Seret kanan', 'Putar arah pandang'],
+        ['Pasang / Sambung / Buka', 'Tombol aksi utama sesuai bidikan'],
+        ['Tarik kabel / Putar 90° / ×', 'Aksi cepat saat membidik port atau meja'],
+        ['Tahan Copot', 'Lepas perangkat atau kabel (0,6 dtk)'],
+        ['Kamera 1–3', 'Ganti sudut pandang (mode 3: geser, cubit zoom, 2 jari putar)'],
+      ]
+    : [
+        ['WASD + Mouse', 'Jalan & lihat sekitar (klik ruangan untuk mulai)'],
+        ['1–9 / Gulir', 'Pilih item di hotbar (seperti Minecraft)'],
+        ['Klik kanan', 'Pasang item / sambung atau tarik kabel'],
+        ['Tahan klik kiri', 'Copot perangkat atau kabel (0,6 dtk)'],
+        ['E / R', 'Periksa perangkat / putar meja 90°'],
+        ['V / F1–F3', 'Ganti sudut pandang kamera'],
+        ['Tab', 'Lepas atau kunci kursor tanpa menjeda game'],
+        ['Esc / M', 'Batal atau jeda / bisukan suara'],
+      ];
+  return `<div class="control-guide"><h2>Panduan kontrol</h2><ul>${rows.map(([keys, desc]) =>
+    `<li><kbd>${keys}</kbd><span>${desc}</span></li>`).join('')}</ul></div>`;
+}
+
 function setScreen(next: string) {
   view?.pause();
   touch.reset();
@@ -226,8 +250,8 @@ function setScreen(next: string) {
   if (next === 'rooms') body = '<h1>Peta kampus</h1>' + ([1, 2] as const).map(level =>
     button('brief', `Level ${level} · ${rooms[level].title} · ${progress.completed.includes(level) ? 'Selesai' : level === 2 && !progress.unlocked ? 'Terkunci' : 'Terbuka'}`, String(level),
       `class="outline" ${level === 2 && !progress.unlocked ? 'disabled' : ''}`)).join('') + button('main-menu', 'Kembali', '', 'class="outline"');
-  if (next === 'brief') body = `<h1>${room.title}</h1><p>${room.ticket}</p>` + button('enter-room', 'Masuk room', '', 'class="primary"')
-    + button('rooms', 'Kembali', '', 'class="outline"');
+  if (next === 'brief') body = `<h1>${room.title}</h1><p>${room.ticket}</p>${controlGuide()}`
+    + `<div class="brief-actions">${button('enter-room', 'Masuk room', '', 'class="primary"')}${button('rooms', 'Kembali', '', 'class="outline"')}</div>`;
   if (next === 'cutscene') body = `<p>07.15 · Level ${briefing}</p><h1>${room.title}</h1><p>${room.ticket}</p>`
     + button('skip-cutscene', 'Lewati cutscene', '', 'class="outline"');
   if (next === 'pause') body = '<h1>Praktik dijeda</h1>' + button('resume', 'Lanjutkan', '', 'class="primary"')
@@ -590,33 +614,40 @@ function select(item: string) {
 }
 
 function renderControls() {
+  const locked = Boolean(document.pointerLockElement);
   cameras.innerHTML = (touchActive ? button('pause-menu', 'Jeda', '', 'class="outline pause-button" aria-label="Jeda"') : '')
+    + (!touchActive && camera !== 3
+      ? button('toggle-cursor', `<kbd>Tab</kbd> <span>${locked ? 'Lepas kursor' : 'Kunci kursor'}</span>`, '',
+          `class="outline cursor-toggle" aria-pressed="${locked}" title="Lepas atau kunci kursor (Tab)"`)
+      : '')
     + ([['1', 'Mata teknisi'], ['2', 'Ikuti teknisi'], ['3', 'Seluruh ruang']] as const).map(([id, label]) =>
-    button('camera', `<kbd>${id}</kbd> <span>${label}</span>`, id, `class="outline" aria-label="${label}" title="${label}" aria-pressed="${Number(id) === camera}"`)).join('')
+    button('camera', `<kbd>${touchActive ? id : `F${id}`}</kbd> <span>${label}</span>`, id, `class="outline" aria-label="${label}" title="${label} (F${id} / V)" aria-pressed="${Number(id) === camera}"`)).join('')
     + (camera === 3 ? button('denah', icon('target'), '', 'class="outline" title="Lihat seluruh room" aria-label="Lihat seluruh room"') : '');
   const items = inventory(lab);
-  hotbar.innerHTML = [...items, 'cable'].map(id => {
+  hotbar.innerHTML = [...items, 'cable'].map((id, index) => {
     const isCable = id === 'cable';
     const count = isCable ? lab.pcs.length - Object.keys(lab.cables).length : Number(!lab.placements[id]);
-    return button('tool', `${isCable ? icon('cable') : itemIcon(id)}<span>${isCable ? 'Kabel' : id}</span><b>${count}</b>`, id,
-      `class="tool" aria-pressed="${tool === id}" title="${isCable ? 'Kabel Ethernet' : id}" ${count ? '' : 'disabled'}`);
+    return button('tool', `<kbd>${index + 1}</kbd>${isCable ? icon('cable') : itemIcon(id)}<span>${isCable ? 'Kabel' : id}</span><b>${count}</b>`, id,
+      `class="tool" aria-pressed="${tool === id}" title="${isCable ? 'Kabel Ethernet' : id} (${index + 1})" ${count ? '' : 'disabled'}`);
   }).join('');
   controlsHelp.textContent = touchActive
     ? camera === 3
       ? 'Seret 1 jari: geser · Cubit: zoom · Seret 2 jari: putar · Ketuk: pilih/pasang · Tahan: copot'
       : 'Joystick kiri: jalan · Seret kanan: lihat · Buka/Pasang/Sambung · Tahan Copot'
     : camera === 3
-    ? 'Roda + seret: orbit · Seret: pan · Gulir: zoom · Klik kanan: pasang · Tahan klik kiri: copot'
-    : 'Klik ruang untuk mulai · WASD: jalan · E: periksa · R: putar · Gulir: inventaris · Esc: lepas mouse';
+    ? 'Roda + seret: orbit · Seret: pan · Gulir: zoom · 1–9: hotbar · V/F1–F3: kamera · Klik kanan: pasang · Tahan klik kiri: copot'
+    : 'Klik ruang untuk mulai · WASD: jalan · 1–9 / Gulir: hotbar · V / F1–F3: kamera · E: periksa · R: putar · Tab: lepas kursor · Esc: jeda';
 }
 
 function arm(item: string) {
-  tool = item;
   if (item === 'cable') {
+    if (Object.keys(lab.cables).length >= lab.pcs.length) return;
+    tool = item;
     pending = '';
     selected = '';
   } else {
     if (!inventory(lab).includes(item) || lab.placements[item]) return;
+    tool = item;
     selected = item;
     pending = item;
     rotation = 0;
@@ -786,6 +817,15 @@ app.addEventListener('click', event => {
     case 'item': select(value); break;
     case 'tool': arm(value); break;
     case 'camera': view?.mode(Number(value) as CameraMode); break;
+    case 'toggle-cursor':
+      if (document.pointerLockElement) {
+        view?.pause();
+        inform('Kursor dilepas · Klik ruang atau tekan Tab untuk mengunci lagi.');
+      } else {
+        view?.resume();
+      }
+      renderControls();
+      break;
     case 'close-device': closeDevice(); break;
     case 'move':
       view?.mode(3);
@@ -937,13 +977,35 @@ document.addEventListener('keydown', event => {
   }
   const target = event.target as HTMLElement | null;
   if (target?.closest('input, textarea, select, [contenteditable]') || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === 'Tab' && !touchActive && camera !== 3) {
+    event.preventDefault();
+    if (document.pointerLockElement) {
+      view?.pause();
+      inform('Kursor dilepas · Klik ruang atau tekan Tab untuk mengunci lagi.');
+    } else if (!drawer) {
+      view?.resume();
+    }
+    renderControls();
+    return;
+  }
   if (event.key.toLowerCase() === 'm' && !event.repeat) {
     preferences.mute = !preferences.mute;
     savePreferences();
     inform(preferences.mute ? 'Suara dimatikan · M untuk menyalakan' : 'Suara dinyalakan · M untuk membisukan');
     if (!preferences.mute) tone('menu');
   }
-  if (['1', '2', '3'].includes(event.key)) view?.mode(Number(event.key) as CameraMode);
+  if (/^[1-9]$/.test(event.key) && !event.shiftKey && !event.repeat) {
+    const slots = [...inventory(lab), 'cable'];
+    const id = slots[Number(event.key) - 1];
+    if (id) arm(id);
+  }
+  if (event.key.toLowerCase() === 'v' && !event.repeat) {
+    view?.mode(((camera % 3) + 1) as CameraMode);
+  }
+  if (['F1', 'F2', 'F3'].includes(event.key)) {
+    event.preventDefault();
+    view?.mode(Number(event.key[1]) as CameraMode);
+  }
 });
 
 app.addEventListener('input', event => {
@@ -1112,6 +1174,9 @@ app.addEventListener('submit', event => {
 
 render();
 setScreen('start');
+document.addEventListener('pointerlockchange', () => {
+  if (screen === 'game') renderControls();
+});
 document.addEventListener('fullscreenchange', () => {
   // Some mobile browsers drop fullscreen when the on-screen keyboard opens; keep the device form usable.
   if (deviceScreen.open) return;
