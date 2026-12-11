@@ -2,7 +2,7 @@ import './style.css';
 import { Soundtrack } from './soundtrack.ts';
 import { createTouchControls } from './touch.ts';
 import { createScene, type CameraMode, type SceneView } from './scene.ts';
-import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, nextHint, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
+import { accessVlan, assess, broadcast, cli, configure, connect, createLab, inventory, link, nextHint, normalizeAddress, normalizePrefix, ping, place, portIds, prompt, removeItem, rooms, slotsFor, unplug, type Check, type Lab, type Level, type Trace } from './lab.ts';
 import { load, save, type Save } from './storage.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -21,6 +21,8 @@ let deviceTab = '';
 let devicePort = 'p1';
 let restoreCamera: (() => void) | undefined;
 let deviceError = '';
+let deviceSuccess = '';
+let autoClose: number | undefined;
 let invalidField = '';
 let addressDraft: { ip: string; prefix: string; gateway: string } | undefined;
 const sessions = new Map<string, { lines: string[]; trace: Trace[]; index: number }>();
@@ -385,7 +387,7 @@ function renderInspector() {
       ${button('cancel', 'Batalkan', '', 'class="outline full"')}`;
   } else if (pc && lab.placements[pc.id]) {
     body = `<div class="section-title"><h2>${pc.id}</h2><span class="state ${activeLink ? 'up' : ''}">${activeLink ? 'Link up' : 'Link down'}</span></div>
-      <form id="ip-form"><label>Alamat IPv4<input name="ip" value="${html(pc.ip)}" placeholder="192.168.x.x" inputmode="decimal" required></label>
+      <form id="ip-form"><label>Alamat IPv4<input name="ip" value="${html(pc.ip)}" placeholder="192.168.x.x" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" required></label>
       <label>Prefix<input name="prefix" type="number" min="1" max="32" value="${pc.prefix}" required></label>
       <button class="primary full">Simpan IPv4</button></form>
       <h3>Port Ethernet</h3>
@@ -443,11 +445,12 @@ function renderDevice() {
       ? `<div class="device-cable"><span>${icon('cable')} Tersambung ke SW1/${peerPort}</span>${button('unplug-device', 'Lepas kabel', pc.id, 'class="outline"')}</div>`
       : `<div class="device-cable"><span>${icon('cable')} ${canConnect ? `Ujung aktif: SW1/${cableEnd!.port}` : 'Port eth0 kosong'}</span>${button('pull-cable', canConnect ? `Sambung ke SW1/${cableEnd!.port}` : 'Tarik kabel', `${pc.id}|eth0`, `class="outline" ${!canConnect && !cablesLeft ? 'disabled' : ''}`)}</div>`;
     const values = addressDraft ?? { ip: pc.ip, prefix: String(pc.prefix), gateway: pc.gateway ?? '' };
-    const field = (name: keyof typeof values, label: string) => `<label>${label}<input name="${name}" value="${html(values[name])}" aria-invalid="${invalidField === name}"></label>`;
+    const field = (name: keyof typeof values, label: string, placeholder: string) => `<label>${label}<input name="${name}" value="${html(values[name])}" placeholder="${placeholder}" aria-invalid="${invalidField === name}"
+      inputmode="${name === 'prefix' ? 'numeric' : 'decimal'}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"></label>`;
     content = `<p>eth0 · MAC ${mac} · ${status}</p>${cableAction}`;
     if (deviceTab === 'ethernet') content += `<form id="ethernet-form" class="device-form" novalidate><fieldset ${powered ? '' : 'disabled'}>
-      ${field('ip', 'Alamat IPv4')}${field('prefix', 'Prefix IPv4')}${field('gateway', 'Default gateway')}
-      <button class="primary">Terapkan</button></fieldset></form>`;
+      ${field('ip', 'Alamat IPv4', pc.expected)}${field('prefix', 'Prefix IPv4', '24')}${field('gateway', 'Default gateway', 'Boleh kosong')}
+      ${applyButton()}</fieldset></form>`;
     if (deviceTab === 'terminal') content += form('pc-terminal', `${pc.id}>`, session.lines)
       + (session.trace.length ? button('device-tab', 'Lihat perjalanan paket', 'trace', 'class="outline"') : '');
     if (deviceTab === 'trace') content += `<ol class="device-trace">${session.trace.slice(0, session.index).map(event => `<li>${html(event.text)}</li>`).join('')}</ol>`
@@ -471,7 +474,7 @@ function renderDevice() {
       ${cableAction}
       <form id="access-form" class="device-form"><fieldset ${powered ? '' : 'disabled'}>
       <label>Access VLAN<select name="vlan">${Object.entries(lab.vlans).map(([id, name]) => `<option value="${id}" ${Number(id) === port.vlan ? 'selected' : ''}>${id} · ${html(name)}</option>`).join('')}</select></label>
-      <button class="primary">Terapkan</button></fieldset></form>`;
+      ${applyButton()}</fieldset></form>`;
     }
     if (deviceTab === 'vlan') content += `<table class="vlan-table"><thead><tr><th>ID</th><th>Nama</th><th>Anggota</th></tr></thead><tbody>${Object.entries(lab.vlans).map(([id, name]) =>
       `<tr><td>${id}</td><td>${html(name)}</td><td>${portIds.filter(p => lab.ports[p].vlan === Number(id)).join(', ') || '—'}</td></tr>`).join('')}</tbody></table>`;
@@ -480,9 +483,19 @@ function renderDevice() {
   const tabs = pc ? [['ethernet', 'Pengaturan Ethernet'], ['terminal', 'Terminal']] : [['port', 'Port'], ['vlan', 'VLAN'], ['console', 'Konsol']];
   deviceScreen.innerHTML = `<header><h2>${device}</h2>${button('back-lab', 'Kembali ke lab', '', 'class="outline"')}</header>
     <nav>${tabs.map(([id, title]) => button('device-tab', title, id, `class="outline" aria-pressed="${deviceTab === id}"`)).join('')}</nav>
-    <section>${content}${deviceError ? `<p class="device-error" role="alert">${html(deviceError)}</p>` : ''}</section>`;
+    <section>${content}${deviceError ? `<p class="device-error" role="alert">${html(deviceError)}</p>` : ''}${deviceSuccess ? `<p class="device-success" role="status">✓ ${html(deviceSuccess)}</p>` : ''}</section>`;
   const pre = deviceScreen.querySelector('pre');
   if (pre) pre.scrollTop = pre.scrollHeight;
+  deviceScreen.querySelector('.device-success, .device-error')?.scrollIntoView({ block: 'nearest' });
+}
+
+function applyButton() {
+  return deviceSuccess ? '<button class="primary applied">✓ Diterapkan</button>' : '<button class="primary">Terapkan</button>';
+}
+
+function stopAutoClose() {
+  window.clearTimeout(autoClose);
+  autoClose = undefined;
 }
 
 function adapterMac(id: string) {
@@ -497,7 +510,8 @@ function inspect(item: string, port?: string) {
   device = item;
   devicePort = port && portIds.includes(port) ? port : 'p1';
   deviceTab = item === 'SW1' ? 'port' : 'ethernet';
-  deviceError = invalidField = '';
+  deviceError = invalidField = deviceSuccess = '';
+  stopAutoClose();
   addressDraft = undefined;
   restoreCamera = view?.inspect(item, port);
   renderDevice();
@@ -505,6 +519,8 @@ function inspect(item: string, port?: string) {
 }
 
 function closeInspection() {
+  stopAutoClose();
+  deviceSuccess = '';
   deviceScreen.close();
   device = '';
   restoreCamera?.();
@@ -725,13 +741,14 @@ app.addEventListener('click', event => {
     case 'back-lab': closeInspection(); break;
     case 'device-tab':
       deviceTab = value;
-      deviceError = invalidField = '';
+      deviceError = invalidField = deviceSuccess = '';
+      stopAutoClose();
       addressDraft = undefined;
       if (value === 'trace') terminalSession().index = 1;
       renderDevice();
       if (value === 'console' || value === 'terminal') deviceScreen.querySelector<HTMLInputElement>('#device-command')?.focus();
       break;
-    case 'socket': devicePort = value; renderDevice(); deviceScreen.querySelector<HTMLElement>('[aria-pressed="true"][data-action="socket"]')?.focus(); break;
+    case 'socket': devicePort = value; deviceSuccess = deviceError = ''; renderDevice(); deviceScreen.querySelector<HTMLElement>('[aria-pressed="true"][data-action="socket"]')?.focus(); break;
     case 'device-step': terminalSession().index++; renderDevice(); break;
     case 'start':
       try {
@@ -957,6 +974,33 @@ app.addEventListener('input', event => {
   }
 });
 
+// On phones, tapping a submit button while the keyboard is open first blurs the input; the keyboard
+// collapses, the dialog reflows, and the click can land beside the button. Submit on pointerdown instead.
+let touchSubmitAt = 0;
+app.addEventListener('pointerdown', event => {
+  if (event.pointerType === 'mouse') return;
+  const submit = (event.target as HTMLElement).closest<HTMLButtonElement>('form button:not([type="button"])');
+  if (!submit || submit.disabled || !submit.form) return;
+  event.preventDefault();
+  touchSubmitAt = performance.now();
+  submit.form.requestSubmit(submit);
+});
+app.addEventListener('click', event => {
+  if (!touchSubmitAt) return;
+  const recent = performance.now() - touchSubmitAt < 900;
+  touchSubmitAt = 0;
+  if (recent && (event.target as HTMLElement).closest('form button:not([type="button"])')) event.preventDefault();
+}, true);
+deviceScreen.addEventListener('input', () => {
+  if (!deviceSuccess) return;
+  // Editing again cancels the pending auto-close and resets the confirmation.
+  stopAutoClose();
+  deviceSuccess = '';
+  deviceScreen.querySelector('.device-success')?.remove();
+  const applied = deviceScreen.querySelector<HTMLButtonElement>('button.applied');
+  if (applied) { applied.classList.remove('applied'); applied.textContent = 'Terapkan'; }
+});
+
 app.addEventListener('submit', event => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
@@ -964,19 +1008,39 @@ app.addEventListener('submit', event => {
   if (form.id === 'ethernet-form') {
     const pc = lab.pcs.find(p => p.id === device && p.power);
     if (!pc) return;
-    const ip = String(fields.get('ip')).trim();
-    const prefix = String(fields.get('prefix')).trim();
-    const gateway = String(fields.get('gateway')).trim();
-    deviceError = configure(lab, pc.id, ip, prefix === '' ? NaN : Number(prefix), gateway);
+    const ip = normalizeAddress(String(fields.get('ip') ?? ''));
+    const prefix = String(fields.get('prefix') ?? '').trim();
+    const gateway = normalizeAddress(String(fields.get('gateway') ?? ''));
+    stopAutoClose();
+    deviceError = configure(lab, pc.id, ip, normalizePrefix(prefix), gateway);
     invalidField = deviceError.startsWith('Alamat') ? 'ip' : deviceError.startsWith('Prefix') ? 'prefix' : deviceError ? 'gateway' : '';
     addressDraft = deviceError ? { ip, prefix, gateway } : undefined;
-    if (!deviceError) { examsStale(); persist(); }
+    deviceSuccess = deviceError ? '' : `IPv4 ${pc.id} diterapkan: ${pc.ip}/${pc.prefix}${pc.gateway ? ` · gateway ${pc.gateway}` : ''}. Kembali ke lab…`;
+    if (!deviceError) {
+      examsStale();
+      persist();
+      (document.activeElement as HTMLElement | null)?.blur();
+      tone('plug', pc.id);
+      inform(`IPv4 ${pc.id} diterapkan (${pc.ip}/${pc.prefix}).`);
+      const target = pc.id;
+      autoClose = window.setTimeout(() => { if (deviceScreen.open && device === target) closeInspection(); }, 1400);
+    }
     renderDevice();
-    deviceScreen.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
+    if (deviceError) {
+      tone('reject', pc.id);
+      deviceScreen.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
+    }
   } else if (form.id === 'access-form') {
     if (!lab.switchPower) return;
-    deviceError = accessVlan(lab, devicePort, Number(fields.get('vlan')));
-    if (!deviceError) { examsStale(); persist(); }
+    const vlan = Number(fields.get('vlan'));
+    deviceError = accessVlan(lab, devicePort, vlan);
+    deviceSuccess = deviceError ? '' : `SW1/${devicePort} sekarang access VLAN ${vlan} (${lab.vlans[vlan]}).`;
+    if (!deviceError) {
+      examsStale();
+      persist();
+      tone('plug', 'SW1');
+      inform(`SW1/${devicePort} → VLAN ${vlan} diterapkan.`);
+    } else tone('reject', 'SW1');
     renderDevice();
   } else if (form.id === 'switch-terminal') {
     const command = String(fields.get('command')).trim();
@@ -1010,7 +1074,11 @@ app.addEventListener('submit', event => {
     renderDevice();
     deviceScreen.querySelector<HTMLInputElement>('#device-command')?.focus();
   } else if (form.id === 'ip-form') {
-    if (mutate(() => configure(lab, selected, String(fields.get('ip')).trim(), Number(fields.get('prefix'))), `IPv4 ${selected} disimpan.`)) render();
+    const ip = normalizeAddress(String(fields.get('ip') ?? ''));
+    if (mutate(() => configure(lab, selected, ip, normalizePrefix(String(fields.get('prefix') ?? ''))), `✓ IPv4 ${selected} diterapkan (${ip}).`)) {
+      (document.activeElement as HTMLElement | null)?.blur();
+      render();
+    }
   } else if (form.id === 'cli-form') {
     const command = String(fields.get('command')).trim();
     if (!command) return;
@@ -1045,6 +1113,8 @@ app.addEventListener('submit', event => {
 render();
 setScreen('start');
 document.addEventListener('fullscreenchange', () => {
+  // Some mobile browsers drop fullscreen when the on-screen keyboard opens; keep the device form usable.
+  if (deviceScreen.open) return;
   if (screen === 'game' && !document.fullscreenElement && (document.pointerLockElement || touchActive)) setScreen('pause');
   else if (screen !== 'game') setScreen(screen);
 });

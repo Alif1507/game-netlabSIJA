@@ -1,6 +1,18 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { accessVlan, createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, nextHint, removeItem } from '../src/lab.ts';
+import { accessVlan, createLab, place, connect, unplug, configure, ping, broadcast, assess, cli, nextHint, normalizeAddress, normalizePrefix, removeItem } from '../src/lab.ts';
+
+test('mobile keyboard input is normalized before IPv4 validation', () => {
+  assert.equal(normalizeAddress(' 192,168,1,11 '), '192.168.1.11');
+  assert.equal(normalizeAddress('192.168. 1.12'), '192.168.1.12');
+  assert.equal(normalizePrefix('/24'), 24);
+  assert.ok(Number.isNaN(normalizePrefix(' ')));
+  const lab = createLab(1);
+  place(lab, 'Meja 1', 'floor-1');
+  place(lab, 'PC-01', 'desk-1');
+  assert.equal(configure(lab, 'PC-01', normalizeAddress('192,168,1,11'), normalizePrefix('24')), '');
+  assert.equal(lab.pcs[0].ip, '192.168.1.11');
+});
 
 function fixture(level: 1 | 2) {
   const lab = createLab(level);

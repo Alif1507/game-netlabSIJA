@@ -139,7 +139,7 @@ export async function createScene(
   const wireCurves = new Map<string, THREE.Curve<THREE.Vector3>>();
   const dynamicMeshes: THREE.Mesh[] = [];
   const markerGeometry = new THREE.BoxGeometry(1, 1, 1);
-  const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({ color: 0x8dffdf, transparent: true, opacity: 0.38, depthWrite: false }));
+  const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({ color: 0x8dffdf, transparent: true, opacity: 0.5, depthWrite: false }));
   marker.visible = false;
   scene.add(marker);
   const slotGroup = new THREE.Group();
@@ -327,9 +327,9 @@ export async function createScene(
     currentSlot = '';
     targets = new Map();
     for (const child of slotGroup.children) {
-      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
-        child.geometry?.dispose();
-      }
+      child.traverse(node => {
+        if (node instanceof THREE.Mesh || node instanceof THREE.LineSegments) node.geometry?.dispose();
+      });
     }
     for (const { fill, line } of slotPads.values()) {
       fill.dispose();
@@ -449,13 +449,18 @@ export async function createScene(
         const dimensions = floor ? new THREE.Vector3(2.2, 0.04, 0.78) : wall ? new THREE.Vector3(0.7, 0.5, 0.06) : new THREE.Vector3(0.38, 0.05, 0.28);
         const slotRotation = floor ? THREE.MathUtils.degToRad(rotation) : desk ? desk.rotation.y : 0;
         targets.set(slot.id, { point, dimensions, rotation: slotRotation });
-        const fill = new THREE.MeshBasicMaterial({ color: 0x4efebe, transparent: true, opacity: 0.24, depthWrite: false });
-        const line = new THREE.LineBasicMaterial({ color: 0x8dffdf, transparent: true, opacity: 0.92, depthTest: false });
+        const fill = new THREE.MeshBasicMaterial({ color: 0x1fffa8, transparent: true, opacity: 0.42, depthWrite: false });
+        const line = new THREE.LineBasicMaterial({ color: 0xc4fff0, transparent: true, opacity: 1, depthTest: false });
         const pad = new THREE.Mesh(new THREE.BoxGeometry(dimensions.x, dimensions.y, dimensions.z), fill);
         pad.position.copy(point);
         pad.rotation.y = slotRotation;
-        const outline = new THREE.LineSegments(new THREE.EdgesGeometry(pad.geometry), line);
-        pad.add(outline);
+        const edges = new THREE.EdgesGeometry(pad.geometry);
+        // Two nested outlines read as a thicker border (WebGL ignores line width).
+        for (const scale of [1, 1.035, 1.07]) {
+          const outline = new THREE.LineSegments(edges, line);
+          outline.scale.set(scale, scale === 1 ? 1 : 1.4, scale);
+          pad.add(outline);
+        }
         slotGroup.add(pad);
         slotPads.set(slot.id, { pad, fill, line });
         slotOutlines.push(line);
@@ -472,8 +477,8 @@ export async function createScene(
     currentSlot = slot;
     for (const [id, entry] of slotPads) {
       const active = id === slot;
-      entry.fill.opacity = active ? 0.44 : 0.22;
-      entry.fill.color.setHex(active ? 0xa8ffe6 : 0x4efebe);
+      entry.fill.opacity = active ? 0.66 : 0.42;
+      entry.fill.color.setHex(active ? 0x9dffd9 : 0x1fffa8);
     }
     const target = targets.get(slot);
     marker.visible = Boolean(target);
@@ -944,7 +949,7 @@ export async function createScene(
       }
     }
     if (slotOutlines.length && !reduced) {
-      const glow = 0.65 + 0.35 * Math.sin(now * 0.005);
+      const glow = 0.8 + 0.2 * Math.sin(now * 0.005);
       for (const line of slotOutlines) line.opacity = glow;
       render();
     }

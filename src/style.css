@@ -270,6 +270,14 @@ dialog::backdrop { background: #060b14bf; backdrop-filter: blur(4px); }
 .device-form fieldset { border: 0; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
 .device-form [aria-invalid="true"] { border-color: #fa977d; }
 .device-error { margin-top: 8px; color: #ffb69f; }
+.device-success {
+  margin-top: 10px; padding: 9px 12px; border-radius: 8px; color: #b9ffe8; background: #12392f; border: 1px solid #3fd9a8;
+  font-weight: 600; animation: applied-in .25s ease-out;
+}
+.device-form button.applied { background: #2fd99a; border-color: #b9ffe8; color: #062019; }
+@keyframes applied-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .device-success { animation: none; } }
+.scene-tag.target { font-weight: 700; box-shadow: 0 0 0 2px #0b2a24, 0 0 12px #4efebecc; }
 .vlan-table { width: 100%; border-collapse: collapse; margin-top: 10px; text-align: left; }
 .vlan-table :is(th, td) { padding: 7px; border-bottom: 1px solid #39516a; }
 .device-trace { padding-left: 20px; }

@@ -106,6 +106,17 @@ function address(ip: string) {
   return octets.reduce((value, octet) => value * 256 + octet, 0);
 }
 
+/** Cleans typed IPv4 text: mobile keyboards in comma-decimal locales (id-ID) produce "192,168,1,11". */
+export function normalizeAddress(value: string) {
+  return value.replace(/[,\u060c\uff0c]/g, '.').replace(/\s+/g, '');
+}
+
+/** Accepts "24" or "/24". Empty input stays NaN so validation can name the field. */
+export function normalizePrefix(value: string) {
+  const text = value.trim().replace(/^\//, '');
+  return text === '' ? NaN : Number(text);
+}
+
 export function configure(lab: Lab, id: string, ip: string, prefix: number, gateway?: string): string {
   const pc = lab.pcs.find(item => item.id === id);
   if (!pc || !lab.placements[id]) return 'Pasang PC terlebih dahulu.';
